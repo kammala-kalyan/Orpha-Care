@@ -12,6 +12,9 @@ const bcrypt   = require("bcryptjs");
 const jwt      = require("jsonwebtoken");
 
 const xlsx     = require("xlsx");
+
+// ── Cloudinary ─────────────────────────────────────────────────────────────────
+const { cloudinary, imageStorage } = require("./config/cloudinary");
 const connectDB            = require("./db");
 const Disease              = require("./models/Disease");
 const Guidance             = require("./models/Guidance");
@@ -131,27 +134,59 @@ function validateDocxField(file, cb) {
   cb(e);
 }
 
-const storage = multer.diskStorage({
-  destination: (req, file, cb) => {
-    cb(null, file.fieldname === "image" ? "uploads/images" : "uploads");
-  },
-  filename: (req, file, cb) => {
+// ── Disk storage: DOCX / Excel only (PDFs stay local too) ────────────────────
+const docxDiskStorage = multer.diskStorage({
+  destination: (_req, _file, cb) => cb(null, "uploads"),
+  filename: (_req, file, cb) => {
     const unique = Date.now() + "_" + Math.random().toString(36).slice(2, 7);
     cb(null, unique + path.extname(file.originalname));
   },
 });
 
+// upload — handles DOCX + Excel fields (disk). "image" field filtered out here.
 const upload = multer({
-  storage,
+  storage: docxDiskStorage,
   limits: { fileSize: MAX_FILE_SIZE },
   fileFilter: (_req, file, cb) => {
     switch (file.fieldname) {
-      case "image":  return validateImageField(file, cb);
       case "file":   return validateExcelField(file, cb);
-      default:       return validateDocxField(file, cb);   // "docx" and any legacy fieldnames
+      default:       return validateDocxField(file, cb);
     }
   },
 });
+
+// uploadImageOnly — handles ALL image fields via Cloudinary
+const uploadImageOnly = multer({
+  storage: imageStorage,
+  limits: { fileSize: MAX_FILE_SIZE },
+  fileFilter: (_req, file, cb) => validateImageField(file, cb),
+});
+
+// ── Helper: stream a Buffer to Cloudinary (used by mammoth inline images) ─────
+function uploadBufferToCloudinary(buffer, contentType) {
+  return new Promise((resolve, reject) => {
+    const stream = cloudinary.uploader.upload_stream(
+      { folder: "orphacare", resource_type: "image", fetch_format: "auto", quality: "auto" },
+      (err, result) => (err ? reject(err) : resolve(result))
+    );
+    stream.end(buffer);
+  });
+}
+
+// ── Helper: safe Cloudinary delete (only for http URLs, skips local paths) ────
+function safeDeleteCloudinaryImage(imageUrl) {
+  if (!imageUrl || !imageUrl.startsWith("http")) return; // local path — skip
+  try {
+    // Extract public_id from URL: ...orphacare/<id>.<ext>
+    const match = imageUrl.match(/orphacare\/([^.]+)/);
+    if (match) {
+      cloudinary.uploader.destroy(`orphacare/${match[1]}`, { resource_type: "image" })
+        .catch(e => console.warn("[Cloudinary] destroy warning:", e.message));
+    }
+  } catch (e) {
+    console.warn("[Cloudinary] destroy error:", e.message);
+  }
+}
 
 // ── extractStructuredData ─────────────────────────────────────────────────────
 function extractStructuredData(html) {
@@ -264,182 +299,156 @@ function parseGenericSections(html) {
 // ── POST /upload ───────────────────────────────────────────────────────────────
 app.post("/upload", checkAdmin, (req, res) => {
   console.log("UPLOAD HIT");
+  // Step 1: handle DOCX on disk
   upload.fields([
-    { name: "docx",  maxCount: 1 },
-    { name: "image", maxCount: 1 },
-  ])(req, res, async (err) => {
+    { name: "docx", maxCount: 1 },
+  ])(req, res, (docxErr) => {
+    // Step 2: handle image via Cloudinary
+    uploadImageOnly.single("image")(req, res, async (err) => {
+      const multerErr = docxErr || err;
 
-    const reqId = Date.now() + "_" + Math.random().toString(36).slice(2, 7);
-    console.log(`[${reqId}] UPLOAD HIT`);
+      const reqId = Date.now() + "_" + Math.random().toString(36).slice(2, 7);
+      console.log(`[${reqId}] UPLOAD HIT`);
 
-    // ── Timeout guard ────────────────────────────────────────────────────────
-    let timedOut = false;
-    const timeoutImages = [];
-    const timeoutTimer = setTimeout(() => {
-      timedOut = true;
-      console.error(`[${reqId}] Processing timeout after ${PROCESSING_TIMEOUT_MS}ms`);
-      timeoutImages.forEach((p) => fs.unlink(p, () => {}));
-      if (!res.headersSent) errorRes(res, 504, "Processing timeout. Please try a smaller or simpler file.");
-    }, PROCESSING_TIMEOUT_MS);
+      // ── Timeout guard ────────────────────────────────────────────────────────
+      let timedOut = false;
+      const timeoutTimer = setTimeout(() => {
+        timedOut = true;
+        console.error(`[${reqId}] Processing timeout after ${PROCESSING_TIMEOUT_MS}ms`);
+        if (!res.headersSent) errorRes(res, 504, "Processing timeout. Please try a smaller or simpler file.");
+      }, PROCESSING_TIMEOUT_MS);
 
-    function notTimedOut() {
-      if (timedOut) { clearTimeout(timeoutTimer); return false; }
-      return true;
-    }
-
-    try {
-      // 1. Multer errors
-      if (err) {
-        clearTimeout(timeoutTimer);
-        if (err.code === "INVALID_FILE_TYPE")  return errorRes(res, 400, "Invalid file type. Only .docx files are allowed.");
-        if (err.code === "INVALID_IMAGE_TYPE") return errorRes(res, 400, "Invalid image file uploaded.");
-        if (err.code === "LIMIT_FILE_SIZE")    return errorRes(res, 413, "File size exceeds limits.");
-        console.error(`[${reqId}] Multer error:`, err.message);
-        return errorRes(res, 500, "Server error during upload.");
+      function notTimedOut() {
+        if (timedOut) { clearTimeout(timeoutTimer); return false; }
+        return true;
       }
 
-      // 2. Extract & log files
-      const docxFile  = req.files?.docx?.[0];
-      const imageFile = req.files?.image?.[0];
+      try {
+        // 1. Multer errors
+        if (multerErr) {
+          clearTimeout(timeoutTimer);
+          if (multerErr.code === "INVALID_FILE_TYPE")  return errorRes(res, 400, "Invalid file type. Only .docx files are allowed.");
+          if (multerErr.code === "INVALID_IMAGE_TYPE") return errorRes(res, 400, "Invalid image file uploaded.");
+          if (multerErr.code === "LIMIT_FILE_SIZE")    return errorRes(res, 413, "File size exceeds limits.");
+          console.error(`[${reqId}] Multer error:`, multerErr.message);
+          return errorRes(res, 500, "Server error during upload.");
+        }
 
-      console.log(`[${reqId}] FILES:`, req.files);
-      console.log(`[${reqId}] BODY:`,  req.body);
-      console.log(`[${reqId}] DOCX:`,  docxFile  ? docxFile.originalname  : "undefined");
-      console.log(`[${reqId}] IMAGE:`, imageFile ? imageFile.originalname : "undefined");
+        // 2. Extract & log files
+        const docxFile  = req.files?.docx?.[0];
+        const imageFile = req.file;   // set by uploadImageOnly.single("image")
 
-      if (!docxFile) {
-        clearTimeout(timeoutTimer);
-        if (imageFile) fs.unlink(imageFile.path, () => {});
-        return errorRes(res, 400, "No file uploaded.");
-      }
+        console.log(`[${reqId}] FILES:`, req.files);
+        console.log(`[${reqId}] BODY:`,  req.body);
+        console.log(`[${reqId}] DOCX:`,  docxFile  ? docxFile.originalname  : "undefined");
+        console.log(`[${reqId}] IMAGE:`, imageFile ? imageFile.originalname : "undefined");
+
+        if (!docxFile) {
+          clearTimeout(timeoutTimer);
+          return errorRes(res, 400, "No file uploaded.");
+        }
 
       // 3. Parse & validate body
       const title = (req.body?.title || "").trim();
       const targetAudienceInput = req.body?.targetAudience;
       let parsedCategories = [], stages = [];
 
-      try {
-        parsedCategories = JSON.parse(req.body.categories || "[]");
-        stages           = JSON.parse(req.body.stages     || "[]");
-      } catch (parseErr) {
-        clearTimeout(timeoutTimer);
-        if (imageFile) fs.unlink(imageFile.path, () => {});
-        fs.unlink(docxFile.path, () => {});
-        console.error(`[${reqId}] JSON PARSE ERROR`, parseErr);
-        return errorRes(res, 400, "Invalid JSON data");
-      }
-
-      if (!title || parsedCategories.length === 0) {
-        clearTimeout(timeoutTimer);
-        if (imageFile) fs.unlink(imageFile.path, () => {});
-        fs.unlink(docxFile.path, () => {});
-        return errorRes(res, 400, "Title and at least one Category are required");
-      }
-
-
-
-      if (!targetAudienceInput || !["pharma", "general"].includes(targetAudienceInput)) {
-        clearTimeout(timeoutTimer);
-        if (imageFile) fs.unlink(imageFile.path, () => {});
-        fs.unlink(docxFile.path, () => {});
-        return errorRes(res, 400, "Invalid or missing target audience");
-      }
-      const safeAudience = targetAudienceInput || "general";
-
-      // 4. Re-verify extension & MIME
-      const ext        = path.extname(docxFile.originalname).toLowerCase();
-      const isDocxExt  = ext === ALLOWED_EXT;
-      const isDocxMime = docxFile.mimetype.includes("wordprocessingml");
-      if (!isDocxExt || !isDocxMime) {
-        clearTimeout(timeoutTimer);
-        if (imageFile) fs.unlink(imageFile.path, () => {});
-        fs.unlink(docxFile.path, () => {});
-        return errorRes(res, 400, "Invalid file type. Only .docx files are allowed.");
-      }
-
-      // 5. Size guard
-      if (docxFile.size > MAX_FILE_SIZE) {
-        clearTimeout(timeoutTimer);
-        if (imageFile) fs.unlink(imageFile.path, () => {});
-        fs.unlink(docxFile.path, () => {});
-        return errorRes(res, 413, "File size exceeds 20MB.");
-      }
-
-      // 6. Paths & timestamps
-      const storedPath = docxFile.path;
-      const storedName = docxFile.filename;
-      const timestamp  = Date.now();
-      const uploadTime = new Date(timestamp).toISOString();
-
-      let imagePath = "";
-      if (imageFile) {
-        imagePath = `/uploads/images/${imageFile.filename}`;
-        console.log(`[${reqId}] IMAGE PATH:`, imagePath);
-      }
-
-      // 7. ZIP magic byte check
-      const isValid = verifyDocxIntegrity(storedPath);
-      if (!isValid) {
-        clearTimeout(timeoutTimer);
-        try { fs.unlinkSync(storedPath); } catch (_) {}
-        if (imageFile) fs.unlink(imageFile.path, () => {});
-        return errorRes(res, 400, "Invalid or corrupted DOCX file.");
-      }
-
-      console.log(`[${reqId}] File received:`, docxFile.originalname);
-      console.log(`[${reqId}] Validation passed`);
-
-      // 8. Convert DOCX → HTML
-      const baseTime = Date.now();
-      let imageIdx = 0;
-      const createdImages = [];
-
-      const mammothOptions = {
-        convertImage: mammoth.images.imgElement(function (image) {
-          imageIdx++;
-          const idx = imageIdx;
-          return image.read().then(function (imageBuffer) {
-            if (!notTimedOut()) throw new Error("Request timed out during image extraction");
-            const contentType  = image.contentType || "image/png";
-            const rawExt       = contentType.split("/").pop();
-            const imgExt       = rawExt === "jpeg" ? "jpg" : rawExt;
-            const uniqueSuffix = Math.random().toString(36).substring(7);
-            const imageName    = `${baseTime}_${idx}_${uniqueSuffix}.${imgExt}`;
-            const imgFilePath  = path.join(imagesDir, imageName);
-            try {
-              fs.writeFileSync(imgFilePath, imageBuffer);
-              createdImages.push(imgFilePath);
-              timeoutImages.push(imgFilePath);
-            } catch (imgErr) {
-              console.error(`[${reqId}] Image save error:`, imgErr.message);
-              throw new Error(`Failed to save image: ${imageName}`);
-            }
-            return { src: `/uploads/images/${imageName}` };
-          });
-        }),
-      };
-
-      let rawHtml;
-      try {
-        const result = await mammoth.convertToHtml({ path: storedPath }, mammothOptions);
-        if (!notTimedOut()) return;
-        rawHtml = result.value;
-        if (result.messages?.length) {
-          result.messages.forEach((m) => console.warn(`[${reqId}] [mammoth]`, m.message));
+        try {
+          parsedCategories = JSON.parse(req.body.categories || "[]");
+          stages           = JSON.parse(req.body.stages     || "[]");
+        } catch (parseErr) {
+          clearTimeout(timeoutTimer);
+          fs.unlink(docxFile.path, () => {});
+          console.error(`[${reqId}] JSON PARSE ERROR`, parseErr);
+          return errorRes(res, 400, "Invalid JSON data");
         }
-        console.log(`[${reqId}] Conversion successful`);
-        console.log(`[${reqId}] Images extracted:`, createdImages.length);
-      } catch (convErr) {
-        clearTimeout(timeoutTimer);
-        console.error(`[${reqId}] Processing error:`, convErr.message);
-        createdImages.forEach((p) =>
-          fs.unlink(p, (e) => {
-            if (e) console.error(`[${reqId}] Could not delete orphan image:`, e.message);
-            else   console.log(`[${reqId}] Deleted orphan image:`, path.basename(p));
-          })
-        );
-        return errorRes(res, 500, "DOCX conversion failed: " + convErr.message);
-      }
+
+        if (!title || parsedCategories.length === 0) {
+          clearTimeout(timeoutTimer);
+          fs.unlink(docxFile.path, () => {});
+          return errorRes(res, 400, "Title and at least one Category are required");
+        }
+
+
+
+        if (!targetAudienceInput || !["pharma", "general"].includes(targetAudienceInput)) {
+          clearTimeout(timeoutTimer);
+          fs.unlink(docxFile.path, () => {});
+          return errorRes(res, 400, "Invalid or missing target audience");
+        }
+        const safeAudience = targetAudienceInput || "general";
+
+        // 4. Re-verify extension & MIME
+        const ext        = path.extname(docxFile.originalname).toLowerCase();
+        const isDocxExt  = ext === ALLOWED_EXT;
+        const isDocxMime = docxFile.mimetype.includes("wordprocessingml");
+        if (!isDocxExt || !isDocxMime) {
+          clearTimeout(timeoutTimer);
+          fs.unlink(docxFile.path, () => {});
+          return errorRes(res, 400, "Invalid file type. Only .docx files are allowed.");
+        }
+
+        // 5. Size guard
+        if (docxFile.size > MAX_FILE_SIZE) {
+          clearTimeout(timeoutTimer);
+          fs.unlink(docxFile.path, () => {});
+          return errorRes(res, 413, "File size exceeds 20MB.");
+        }
+
+        // 6. Paths & timestamps
+        const storedPath = docxFile.path;
+        const storedName = docxFile.filename;
+        const timestamp  = Date.now();
+        const uploadTime = new Date(timestamp).toISOString();
+
+        // Cloudinary sets req.file.path to the secure_url
+        let imagePath = "";
+        if (imageFile) {
+          imagePath = imageFile.path;  // Cloudinary secure URL
+          console.log(`[${reqId}] IMAGE URL (Cloudinary):`, imagePath);
+        }
+
+        // 7. ZIP magic byte check
+        const isValid = verifyDocxIntegrity(storedPath);
+        if (!isValid) {
+          clearTimeout(timeoutTimer);
+          try { fs.unlinkSync(storedPath); } catch (_) {}
+          return errorRes(res, 400, "Invalid or corrupted DOCX file.");
+        }
+
+        console.log(`[${reqId}] File received:`, docxFile.originalname);
+        console.log(`[${reqId}] Validation passed`);
+
+        // 8. Convert DOCX → HTML (mammoth inline images → Cloudinary)
+        const mammothOptions = {
+          convertImage: mammoth.images.imgElement(async function (image) {
+            if (!notTimedOut()) throw new Error("Request timed out during image extraction");
+            try {
+              const imageBuffer = await image.read();
+              const result      = await uploadBufferToCloudinary(imageBuffer, image.contentType || "image/png");
+              console.log(`[${reqId}] Inline image uploaded to Cloudinary:`, result.secure_url);
+              return { src: result.secure_url };
+            } catch (imgErr) {
+              console.error(`[${reqId}] Cloudinary inline image upload error:`, imgErr.message);
+              throw new Error("Failed to upload inline image to Cloudinary");
+            }
+          }),
+        };
+
+        let rawHtml;
+        try {
+          const result = await mammoth.convertToHtml({ path: storedPath }, mammothOptions);
+          if (!notTimedOut()) return;
+          rawHtml = result.value;
+          if (result.messages?.length) {
+            result.messages.forEach((m) => console.warn(`[${reqId}] [mammoth]`, m.message));
+          }
+          console.log(`[${reqId}] Conversion successful`);
+        } catch (convErr) {
+          clearTimeout(timeoutTimer);
+          console.error(`[${reqId}] Processing error:`, convErr.message);
+          return errorRes(res, 500, "DOCX conversion failed: " + convErr.message);
+        }
 
       const html = rawHtml;
       console.log(`[${reqId}] HTML LENGTH:`, html ? html.length : 0);
@@ -484,21 +493,22 @@ app.post("/upload", checkAdmin, (req, res) => {
             const existing = await Disease.findOne({ slug }).lean();
             if (existing) {
               if (Array.isArray(existing.images)) {
+                // Old inline images — skip Cloudinary URLs (already permanent)
                 existing.images
-                  .filter((img) => !newImages.includes(img))
+                  .filter((img) => !newImages.includes(img) && !img.startsWith("http"))
                   .forEach((relPath) => {
-                    const absPath = path.join(__dirname, relPath);
-                    fs.unlink(absPath, (e) => {
+                    fs.unlink(path.join(__dirname, relPath), (e) => {
                       if (e && e.code !== "ENOENT") console.error(`[${reqId}] Image cleanup error:`, e.message);
-                      else if (!e) console.log(`[${reqId}] Removed stale docx image:`, relPath);
                     });
                   });
               }
               if (imageFile && existing.image) {
-                const oldThumb = path.join(__dirname, existing.image);
-                fs.unlink(oldThumb, (e) => {
-                  if (!e) console.log(`[${reqId}] Removed stale thumbnail:`, existing.image);
-                });
+                // Safely remove old thumbnail (Cloudinary or local)
+                if (existing.image.startsWith("http")) {
+                  safeDeleteCloudinaryImage(existing.image);
+                } else {
+                  fs.unlink(path.join(__dirname, existing.image), () => {});
+                }
               }
             }
 
@@ -542,45 +552,49 @@ app.post("/upload", checkAdmin, (req, res) => {
       }
 
       // 12. Send response
-      console.log(`[${reqId}] SENDING RESPONSE`);
-      return res.status(200).json({
-        message:      "File processed successfully",
-        fileName:     storedName,
-        originalName: docxFile.originalname,
-        size:         formatBytes(docxFile.size),
-        timestamp:    uploadTime,
-        targetAudience: safeAudience,
-        html,
-        structuredData,
-      });
+        console.log(`[${reqId}] SENDING RESPONSE`);
+        return res.status(200).json({
+          message:      "File processed successfully",
+          fileName:     storedName,
+          originalName: docxFile.originalname,
+          size:         formatBytes(docxFile.size),
+          timestamp:    uploadTime,
+          targetAudience: safeAudience,
+          html,
+          structuredData,
+        });
 
-    } catch (globalErr) {
-      clearTimeout(timeoutTimer);
-      console.error(`UPLOAD ERROR:`, globalErr);
-      return res.status(500).json({ error: true, message: globalErr.message });
-    }
-  });
+      } catch (globalErr) {
+        clearTimeout(timeoutTimer);
+        console.error(`UPLOAD ERROR:`, globalErr);
+        return res.status(500).json({ error: true, message: globalErr.message });
+      }
+    }); // end uploadImageOnly
+  }); // end upload.fields
 });
 
 
 // ── PUT /api/diseases/:slug (Update) ──────────────────────────────────────────
 app.put("/api/diseases/:slug", checkAdmin, (req, res) => {
+  // Step 1: handle DOCX on disk
   upload.fields([
-    { name: "docx",  maxCount: 1 },
-    { name: "image", maxCount: 1 },
-  ])(req, res, async (err) => {
-    const reqId = Date.now() + "_" + Math.random().toString(36).slice(2, 7);
-    console.log(`[${reqId}] UPDATE HIT — slug: ${req.params.slug}`);
+    { name: "docx", maxCount: 1 },
+  ])(req, res, (docxErr) => {
+    // Step 2: handle image via Cloudinary
+    uploadImageOnly.single("image")(req, res, async (err) => {
+      const multerErr = docxErr || err;
+      const reqId = Date.now() + "_" + Math.random().toString(36).slice(2, 7);
+      console.log(`[${reqId}] UPDATE HIT — slug: ${req.params.slug}`);
 
-    try {
-      // 1. Multer errors
-      if (err) {
-        if (err.code === "INVALID_FILE_TYPE")  return errorRes(res, 400, "Invalid file type. Only .docx files are allowed.");
-        if (err.code === "INVALID_IMAGE_TYPE") return errorRes(res, 400, "Invalid image file uploaded.");
-        if (err.code === "LIMIT_FILE_SIZE")    return errorRes(res, 413, "File size exceeds limits.");
-        console.error(`[${reqId}] Multer error:`, err.message);
-        return errorRes(res, 500, "Server error during upload.");
-      }
+      try {
+        // 1. Multer errors
+        if (multerErr) {
+          if (multerErr.code === "INVALID_FILE_TYPE")  return errorRes(res, 400, "Invalid file type. Only .docx files are allowed.");
+          if (multerErr.code === "INVALID_IMAGE_TYPE") return errorRes(res, 400, "Invalid image file uploaded.");
+          if (multerErr.code === "LIMIT_FILE_SIZE")    return errorRes(res, 413, "File size exceeds limits.");
+          console.error(`[${reqId}] Multer error:`, multerErr.message);
+          return errorRes(res, 500, "Server error during upload.");
+        }
 
       // 2. Find existing document
       const existing = await Disease.findOne({ slug: req.params.slug });
@@ -617,22 +631,20 @@ app.put("/api/diseases/:slug", checkAdmin, (req, res) => {
       };
 
       // 5. Handle thumbnail image
-      const imageFile = req.files?.image?.[0];
+      const imageFile = req.file; // set by uploadImageOnly.single("image")
       if (imageFile) {
-        // Delete old thumbnail
+        // Safely remove old thumbnail
         if (existing.image && existing.image.trim() !== "") {
-          const oldThumb = path.join(__dirname, existing.image);
-          fs.unlink(oldThumb, (e) => {
-            if (!e) console.log(`[${reqId}] Removed old thumbnail:`, existing.image);
-          });
+          if (existing.image.startsWith("http")) safeDeleteCloudinaryImage(existing.image);
+          else fs.unlink(path.join(__dirname, existing.image), () => {});
         }
-        updatePayload.image = `/uploads/images/${imageFile.filename}`;
+        updatePayload.image = imageFile.path; // Cloudinary secure URL
       }
-      // If req.body.keepImage is explicitly "false", clear the image
+      // If req.body.clearImage is explicitly "true", clear the image
       if (req.body.clearImage === "true") {
         if (existing.image && existing.image.trim() !== "") {
-          const oldThumb = path.join(__dirname, existing.image);
-          fs.unlink(oldThumb, () => {});
+          if (existing.image.startsWith("http")) safeDeleteCloudinaryImage(existing.image);
+          else fs.unlink(path.join(__dirname, existing.image), () => {});
         }
         updatePayload.image = "";
       }
@@ -660,19 +672,15 @@ app.put("/api/diseases/:slug", checkAdmin, (req, res) => {
         let imageIdx = 0;
 
         const mammothOptions = {
-          convertImage: mammoth.images.imgElement(function (image) {
-            imageIdx++;
-            const idx = imageIdx;
-            return image.read().then(function (imageBuffer) {
-              const contentType  = image.contentType || "image/png";
-              const rawExt       = contentType.split("/").pop();
-              const imgExt       = rawExt === "jpeg" ? "jpg" : rawExt;
-              const uniqueSuffix = Math.random().toString(36).substring(7);
-              const imageName    = `${baseTime}_${idx}_${uniqueSuffix}.${imgExt}`;
-              const imgFilePath  = path.join(imagesDir, imageName);
-              fs.writeFileSync(imgFilePath, imageBuffer);
-              return { src: `/uploads/images/${imageName}` };
-            });
+          convertImage: mammoth.images.imgElement(async function (image) {
+            try {
+              const imageBuffer = await image.read();
+              const result      = await uploadBufferToCloudinary(imageBuffer, image.contentType || "image/png");
+              return { src: result.secure_url };
+            } catch (imgErr) {
+              console.error(`[${reqId}] Cloudinary inline image upload error:`, imgErr.message);
+              throw new Error("Failed to upload inline image to Cloudinary");
+            }
           }),
         };
 
@@ -680,11 +688,12 @@ app.put("/api/diseases/:slug", checkAdmin, (req, res) => {
           const result = await mammoth.convertToHtml({ path: docxFile.path }, mammothOptions);
           const html = result.value;
 
-          // Delete old DOCX-extracted images
+          // Delete old DOCX-extracted images (only local ones)
           if (Array.isArray(existing.images)) {
             existing.images.forEach((relPath) => {
-              const absPath = path.join(__dirname, relPath);
-              fs.unlink(absPath, () => {});
+              if (!relPath.startsWith("http")) {
+                fs.unlink(path.join(__dirname, relPath), () => {});
+              }
             });
           }
 
@@ -754,7 +763,8 @@ app.put("/api/diseases/:slug", checkAdmin, (req, res) => {
       console.error(`[${reqId}] UPDATE ERROR:`, globalErr);
       return res.status(500).json({ error: true, message: globalErr.message });
     }
-  });
+    }); // end uploadImageOnly
+  }); // end upload.fields
 });
 
 // ── DELETE /api/diseases/:slug ────────────────────────────────────────────────
@@ -768,23 +778,27 @@ app.delete("/api/diseases/:slug", checkAdmin, async (req, res) => {
       return res.status(404).json({ error: true, message: "Disease not found" });
     }
 
-    // Delete uploaded thumbnail
+    // Delete uploaded thumbnail (Cloudinary or local)
     if (disease.image && disease.image.trim() !== "") {
-      const thumbPath = path.join(__dirname, disease.image);
-      fs.unlink(thumbPath, (err) => {
-        if (err && err.code !== "ENOENT") console.error("[DELETE] Thumbnail error:", err.message);
-        else console.log("[DELETE] Deleted thumbnail:", disease.image);
-      });
+      if (disease.image.startsWith("http")) {
+        safeDeleteCloudinaryImage(disease.image);
+      } else {
+        fs.unlink(path.join(__dirname, disease.image), (err) => {
+          if (err && err.code !== "ENOENT") console.error("[DELETE] Thumbnail error:", err.message);
+        });
+      }
     }
 
-    // Delete DOCX-extracted images stored in the images array
+    // Delete DOCX-extracted inline images (Cloudinary or local)
     if (Array.isArray(disease.images)) {
-      disease.images.forEach((relPath) => {
-        const absPath = path.join(__dirname, relPath);
-        fs.unlink(absPath, (err) => {
-          if (err && err.code !== "ENOENT") console.error("[DELETE] Doc image error:", err.message);
-          else console.log("[DELETE] Deleted doc image:", relPath);
-        });
+      disease.images.forEach((imgPath) => {
+        if (imgPath.startsWith("http")) {
+          safeDeleteCloudinaryImage(imgPath);
+        } else {
+          fs.unlink(path.join(__dirname, imgPath), (err) => {
+            if (err && err.code !== "ENOENT") console.error("[DELETE] Doc image error:", err.message);
+          });
+        }
       });
     }
 
@@ -1084,7 +1098,7 @@ app.get("/api/users/profile", checkAuth, async (req, res) => {
 });
 
 // PUT Update User Profile
-app.put("/api/users/profile", checkAuth, upload.single("image"), async (req, res) => {
+app.put("/api/users/profile", checkAuth, uploadImageOnly.single("image"), async (req, res) => {
   try {
     const user = await User.findById(req.user.id);
     if (!user) return res.status(404).json({ success: false, message: "User not found." });
@@ -1094,7 +1108,12 @@ app.put("/api/users/profile", checkAuth, upload.single("image"), async (req, res
     }
     
     if (req.file) {
-      user.profileImage = "/uploads/images/" + req.file.filename;
+      // Delete old profile image (Cloudinary or local)
+      if (user.profileImage) {
+        if (user.profileImage.startsWith("http")) safeDeleteCloudinaryImage(user.profileImage);
+        else fs.unlink(path.join(__dirname, user.profileImage), () => {});
+      }
+      user.profileImage = req.file.path; // Cloudinary secure URL
     }
 
     await user.save();
@@ -1135,7 +1154,7 @@ app.get("/api/guidance-static", async (req, res) => {
   }
 });
 
-app.post("/api/guidance-static", upload.single("image"), checkAdmin, async (req, res) => {
+app.post("/api/guidance-static", uploadImageOnly.single("image"), checkAdmin, async (req, res) => {
   try {
     console.log("[POST /api/guidance-static] req.body:", req.body);
     console.log("[POST /api/guidance-static] req.file:", req.file);
@@ -1147,7 +1166,7 @@ app.post("/api/guidance-static", upload.single("image"), checkAdmin, async (req,
     const payload = {
       title: req.body.title,
       description: req.body.description,
-      image: req.file ? `/uploads/images/${req.file.filename}` : ""
+      image: req.file ? req.file.path : "" // Cloudinary secure URL
     };
 
     const newData = await GuidanceStatic.create(payload);
@@ -1183,14 +1202,22 @@ app.patch("/api/guidance-static/reorder", checkAdmin, async (req, res) => {
   }
 });
 
-app.patch("/api/guidance-static/:id", upload.single("image"), checkAdmin, async (req, res) => {
+app.patch("/api/guidance-static/:id", uploadImageOnly.single("image"), checkAdmin, async (req, res) => {
   try {
     console.log("[PATCH /api/guidance-static/:id] req.body:", req.body);
     console.log("[PATCH /api/guidance-static/:id] req.file:", req.file);
 
     const payload = { ...req.body };
+    
+    // Existing image handling inside the update logic below
+    const existing = await GuidanceStatic.findById(req.params.id);
+    if (!existing) return res.status(404).json({ success: false, message: "Not found." });
+
     if (req.file) {
-      payload.image = `/uploads/images/${req.file.filename}`;
+      if (existing.image && existing.image.startsWith("http")) safeDeleteCloudinaryImage(existing.image);
+      else if (existing.image && existing.image.trim() !== "") fs.unlink(path.join(__dirname, existing.image), () => {});
+      
+      payload.image = req.file.path; // Cloudinary secure URL
     }
 
     const updated = await GuidanceStatic.findByIdAndUpdate(req.params.id, payload, { new: true });
@@ -1419,12 +1446,10 @@ app.post("/api/symptoms/upload", upload.single("file"), checkAdmin, async (req, 
 
 // ── REGULATORY APPROVAL MODULE ────────────────────────────────────────────────
 
-// Multer config for regulatory files (PDF + DOCX) and images
+// Multer config for regulatory files (PDF + DOCX) — images now go through uploadImageOnly
 const regulatoryDocUpload = multer({
   storage: multer.diskStorage({
-    destination: (req, file, cb) => {
-      cb(null, file.fieldname === "flowchartImage" ? "uploads/images" : "uploads");
-    },
+    destination: (req, file, cb) => cb(null, "uploads"),
     filename: (req, file, cb) => {
       const unique = Date.now() + "_" + Math.random().toString(36).slice(2, 7);
       cb(null, "reg_" + unique + path.extname(file.originalname));
@@ -1434,11 +1459,6 @@ const regulatoryDocUpload = multer({
   fileFilter: (_req, file, cb) => {
     const ext  = path.extname(file.originalname).toLowerCase();
     const mime = file.mimetype.toLowerCase();
-    // flowchart image field
-    if (file.fieldname === "flowchartImage") {
-      if (mime.startsWith("image/")) return cb(null, true);
-      return cb(new Error("Only image files are allowed for flowchart."));
-    }
     // regulatory document field
     const allowedExt  = [".pdf", ".docx"];
     const allowedMime = [
@@ -1468,18 +1488,18 @@ app.get("/api/regulatory/flowchart", async (req, res) => {
 
 // ── POST /api/regulatory/flowchart ── upload / replace image ──────────────────
 app.post("/api/regulatory/flowchart", checkAdmin, (req, res) => {
-  regulatoryDocUpload.single("flowchartImage")(req, res, async (err) => {
+  uploadImageOnly.single("flowchartImage")(req, res, async (err) => {
     if (err) return res.status(400).json({ success: false, message: err.message });
     if (!req.file) return res.status(400).json({ success: false, message: "No image uploaded." });
 
     try {
-      const imageUrl = `/uploads/images/${req.file.filename}`;
+      const imageUrl = req.file.path; // Cloudinary secure URL
 
       // Delete old image if it exists
       const existing = await RegulatoryFlowchart.findOne({});
       if (existing && existing.imageUrl) {
-        const oldPath = path.join(__dirname, existing.imageUrl);
-        fs.unlink(oldPath, () => {});
+        if (existing.imageUrl.startsWith("http")) safeDeleteCloudinaryImage(existing.imageUrl);
+        else fs.unlink(path.join(__dirname, existing.imageUrl), () => {});
       }
 
       const doc = await RegulatoryFlowchart.findOneAndUpdate(
@@ -1500,8 +1520,8 @@ app.delete("/api/regulatory/flowchart", checkAdmin, async (req, res) => {
   try {
     const doc = await RegulatoryFlowchart.findOne({});
     if (doc && doc.imageUrl) {
-      const oldPath = path.join(__dirname, doc.imageUrl);
-      fs.unlink(oldPath, () => {});
+      if (doc.imageUrl.startsWith("http")) safeDeleteCloudinaryImage(doc.imageUrl);
+      else fs.unlink(path.join(__dirname, doc.imageUrl), () => {});
     }
     await RegulatoryFlowchart.deleteMany({});
     res.json({ success: true, message: "Flowchart image deleted." });
@@ -1663,9 +1683,7 @@ app.delete("/api/regulatory/docs/:id", checkAdmin, async (req, res) => {
 
 const aboutUpload = multer({
   storage: multer.diskStorage({
-    destination: (req, file, cb) => {
-      cb(null, file.fieldname === "aboutImage" ? "uploads/images" : "uploads");
-    },
+    destination: (req, file, cb) => cb(null, "uploads"),
     filename: (req, file, cb) => {
       const unique = Date.now() + "_" + Math.random().toString(36).slice(2, 7);
       cb(null, "about_" + unique + path.extname(file.originalname));
@@ -1675,10 +1693,6 @@ const aboutUpload = multer({
   fileFilter: (_req, file, cb) => {
     const ext  = path.extname(file.originalname).toLowerCase();
     const mime = file.mimetype.toLowerCase();
-    if (file.fieldname === "aboutImage") {
-      if (mime.startsWith("image/")) return cb(null, true);
-      return cb(new Error("Only image files are allowed."));
-    }
     const allowedExt  = [".pdf", ".docx"];
     const allowedMime = [
       "application/pdf",
@@ -1707,7 +1721,7 @@ app.get("/api/about/content", async (req, res) => {
 
 // PUT About Content (Upload image + update text)
 app.put("/api/about/content", checkAdmin, (req, res) => {
-  aboutUpload.single("aboutImage")(req, res, async (err) => {
+  uploadImageOnly.single("aboutImage")(req, res, async (err) => {
     if (err) return res.status(400).json({ success: false, message: err.message });
 
     try {
@@ -1716,10 +1730,10 @@ app.put("/api/about/content", checkAdmin, (req, res) => {
       
       let imageUrl = existing ? existing.imageUrl : "";
       if (req.file) {
-        imageUrl = `/uploads/images/${req.file.filename}`;
+        imageUrl = req.file.path; // Cloudinary secure URL
         if (existing && existing.imageUrl) {
-          const oldPath = path.join(__dirname, existing.imageUrl);
-          fs.unlink(oldPath, () => {});
+          if (existing.imageUrl.startsWith("http")) safeDeleteCloudinaryImage(existing.imageUrl);
+          else fs.unlink(path.join(__dirname, existing.imageUrl), () => {});
         }
       }
 
@@ -1741,8 +1755,8 @@ app.delete("/api/about/content/image", checkAdmin, async (req, res) => {
   try {
     const existing = await AboutContent.findOne({});
     if (existing && existing.imageUrl) {
-      const oldPath = path.join(__dirname, existing.imageUrl);
-      fs.unlink(oldPath, () => {});
+      if (existing.imageUrl.startsWith("http")) safeDeleteCloudinaryImage(existing.imageUrl);
+      else fs.unlink(path.join(__dirname, existing.imageUrl), () => {});
       existing.imageUrl = "";
       await existing.save();
     }
