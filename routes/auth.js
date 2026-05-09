@@ -71,30 +71,41 @@ router.post("/register", async (req, res) => {
 
 // ── POST /api/auth/login ──────────────────────────────────────────────────────
 router.post("/login", async (req, res) => {
+  console.log("[LOGIN] login request received");
   try {
     const { email, password } = req.body;
 
     if (!email || !password) {
+      console.log("[LOGIN] missing email or password");
       return res.status(400).json({ success: false, message: "Email and password are required." });
     }
 
-    const user = await User.findOne({ email: email.toLowerCase().trim() });
+    const user = await User.findOne({ email: String(email).toLowerCase().trim() });
     
     if (!user) {
+      console.log("[LOGIN] user not found");
       return res.status(401).json({ success: false, message: "Invalid email or password." });
     }
 
-    const valid = await bcrypt.compare(password, user.password);
+    console.log("[LOGIN] user found");
+
+    const valid = await bcrypt.compare(String(password), user.password);
     
     if (!valid) {
+      console.log("[LOGIN] password compare failure");
       return res.status(401).json({ success: false, message: "Invalid email or password." });
     }
+
+    console.log("[LOGIN] password compare success");
 
     const token = jwt.sign(
       { id: user._id, email: user.email, role: user.role, fullName: user.fullName },
       process.env.JWT_SECRET,
       { expiresIn: process.env.JWT_EXPIRES_IN || "7d" }
     );
+
+    console.log("[LOGIN] token generated");
+    console.log("[LOGIN] response sent");
 
     return res.json({
       success: true,
@@ -107,8 +118,9 @@ router.post("/login", async (req, res) => {
       },
     });
   } catch (err) {
-    console.error("[POST /api/auth/login]", err.message);
-    res.status(500).json({ success: false, message: "Login failed. Please try again." });
+    console.error("[POST /api/auth/login] exact thrown error:", err.message, err.stack);
+    // Ensure we always return valid JSON even on error
+    return res.status(500).json({ success: false, message: "Login failed. Please try again." });
   }
 });
 

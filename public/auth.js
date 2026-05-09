@@ -11,7 +11,16 @@
   const _nativeFetch = window.fetch.bind(window);
   window.fetch = function (url, options) {
     options = options || {};
-    const token = localStorage.getItem("token");
+    let token = null;
+    try {
+      token = localStorage.getItem("token");
+    } catch (e) {
+      // Ignore localStorage errors
+    }
+    if (!token && window.sessionToken) {
+      token = window.sessionToken;
+    }
+    
     if (token) {
       options.headers = options.headers || {};
       if (!(options.headers instanceof Headers)) {
@@ -61,17 +70,27 @@
 
   /* ── Persist / clear session ──────────────────────────────────────────────── */
   function saveSession(token, user) {
-    localStorage.setItem("token",       token);
-    localStorage.setItem("currentUser", JSON.stringify(user));
-    localStorage.setItem("userRole",    user.role);
+    window.sessionToken = token;
     window.currentUser = user;
+    try {
+      localStorage.setItem("token",       token);
+      localStorage.setItem("currentUser", JSON.stringify(user));
+      localStorage.setItem("userRole",    user.role);
+    } catch (e) {
+      console.warn("localStorage not available, using in-memory session", e);
+    }
   }
 
   function clearSession() {
-    localStorage.removeItem("token");
-    localStorage.removeItem("currentUser");
-    localStorage.removeItem("userRole");
+    window.sessionToken = null;
     window.currentUser = null;
+    try {
+      localStorage.removeItem("token");
+      localStorage.removeItem("currentUser");
+      localStorage.removeItem("userRole");
+    } catch (e) {
+      // Ignore
+    }
   }
 
   /* ── Apply role-based UI after successful auth ────────────────────────────── */
@@ -178,7 +197,16 @@
 
   /* ── Session restore on page load ─────────────────────────────────────────── */
   async function restoreSession() {
-    const token = localStorage.getItem("token");
+    let token = null;
+    try {
+      token = localStorage.getItem("token");
+    } catch (e) {
+      // Ignore
+    }
+    if (!token && window.sessionToken) {
+      token = window.sessionToken;
+    }
+    
     if (!token) {
       showAuthOverlay("login");
       return;
@@ -233,20 +261,33 @@
 
     setLoading("btn-login", "login-spinner", true);
     try {
+      console.log("[FRONTEND LOGIN] Sending request...");
       const res  = await _nativeFetch("/api/auth/login", {
         method:  "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "Accept": "application/json" },
         body:    JSON.stringify({ email, password }),
       });
-      const data = await res.json();
+      console.log("[FRONTEND LOGIN] frontend response received", res.status, res.statusText);
+
+      let data;
+      try {
+        data = await res.json();
+      } catch (parseErr) {
+        console.error("[FRONTEND LOGIN] frontend parsing result failed", parseErr);
+        throw new Error("Invalid server response.");
+      }
+      console.log("[FRONTEND LOGIN] frontend parsing result", data);
+
       if (!res.ok || !data.success) {
         return showError("login-error", data.message || "Login failed.");
       }
+      
       saveSession(data.token, data.user);
       injectLogoutButton();
       applyRoleUI(data.user);
-    } catch (_) {
-      showError("login-error", "Network error. Please try again.");
+    } catch (err) {
+      console.error("[FRONTEND LOGIN] exact thrown error:", err);
+      showError("login-error", err.message === "Invalid server response." ? err.message : "Network error. Please try again.");
     } finally {
       setLoading("btn-login", "login-spinner", false);
     }
