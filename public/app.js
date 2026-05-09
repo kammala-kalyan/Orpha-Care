@@ -1251,10 +1251,16 @@
   }
 
   function applyFilters() {
+    let effectiveAudience = activeAudienceFilter;
+    const role = typeof getCurrentUserRole === 'function' ? getCurrentUserRole() : "general";
+    if (role !== "admin") {
+      effectiveAudience = role;
+    }
+
     filteredDiseases = allDiseases.filter(d => {
       // Always filter by the active audience toggle (works identically for admin, pharma, general).
       // A disease with no targetAudience is treated as matching the active tab.
-      const audienceMatch = !d.targetAudience || d.targetAudience === activeAudienceFilter;
+      const audienceMatch = !d.targetAudience || d.targetAudience === effectiveAudience;
       if (!audienceMatch) return false;
 
       // Category filtering
