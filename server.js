@@ -812,10 +812,31 @@ app.delete("/api/diseases/:slug", checkAdmin, async (req, res) => {
 });
 
 // ── GET /api/diseases ─────────────────────────────────────────────────────────
-app.get("/api/diseases", async (_req, res) => {
+app.get("/api/diseases", async (req, res) => {
   try {
+    let role = "general"; // Default to general if unauthenticated
+    const authHeader = req.headers["authorization"];
+    if (authHeader && authHeader.startsWith("Bearer ")) {
+      const token = authHeader.split(" ")[1];
+      try {
+        const decoded = jwt.verify(token, process.env.JWT_SECRET);
+        if (decoded && decoded.role) {
+          role = decoded.role;
+        }
+      } catch (err) {
+        console.warn("[GET /api/diseases] Invalid token, defaulting to general role.");
+      }
+    }
+
+    const filter = {};
+    if (role === "general") {
+      filter.targetAudience = "general";
+    } else if (role === "pharma") {
+      filter.targetAudience = "pharma";
+    }
+
     const list = await Disease.find(
-      {},
+      filter,
       { _id: 1, disease: 1, slug: 1, categories: 1, stages: 1, targetAudience: 1, image: 1, images: 1, description: 1, html: 1, createdAt: 1 }
     ).sort({ createdAt: -1 });
     console.log("API OUTPUT sample:", list.slice(0, 3).map(d => ({ disease: d.disease, image: d.image, stages: d.stages })));

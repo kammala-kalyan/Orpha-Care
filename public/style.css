@@ -2442,3 +2442,384 @@ svg { display: block; flex-shrink: 0; }
   .auth-card { padding: 24px 20px; }
   .coming-soon-card { padding: 36px 24px; }
 }
+
+/* ══════════════════════════════════════════════════════════════════════════════
+   FULL RESPONSIVE SYSTEM — OrphaCare
+   Breakpoints: 1400 | 1200 | 992 | 768 | 480 | 360
+   ══════════════════════════════════════════════════════════════════════════════ */
+
+/* ── Global safety rules ──────────────────────────────────────────────────── */
+*, *::before, *::after { box-sizing: border-box; }
+html { overflow-x: hidden; }
+body { overflow-x: hidden; min-height: 100dvh; }
+img  { max-width: 100%; height: auto; }
+
+/* Responsive spacing tokens */
+:root {
+  --space-xs: clamp(4px,  1vw,  8px);
+  --space-sm: clamp(8px,  2vw, 12px);
+  --space-md: clamp(12px, 2.5vw, 20px);
+  --space-lg: clamp(16px, 3vw,  28px);
+  --navbar-height: 57px;
+  --container-width: min(100%, 1400px);
+  --radius: var(--radius-md, 10px);
+  --shadow: var(--shadow-card);
+}
+
+/* ── All tables get overflow wrapper ─────────────────────────────────────── */
+.reg-docs-table,
+#docContent table,
+.reg-parsed-content table {
+  display: block;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* ── Hamburger button ────────────────────────────────────────────────────── */
+.hamburger-btn {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  border: 1px solid var(--clr-border);
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--clr-text-secondary);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background var(--transition), color var(--transition);
+  margin-right: 8px;
+}
+.hamburger-btn:hover { background: var(--clr-primary-light); color: var(--clr-primary); }
+
+/* ── Sidebar overlay (mobile drawer backdrop) ────────────────────────────── */
+.sidebar-overlay {
+  display: none;
+  position: fixed;
+  inset: 0;
+  background: rgba(0,0,0,.45);
+  z-index: 299;
+  opacity: 0;
+  transition: opacity 0.25s ease;
+}
+.sidebar-overlay.active {
+  display: block;
+  opacity: 1;
+}
+
+/* ── Top navbar base layout fix ──────────────────────────────────────────── */
+.top-navbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.top-navbar__profile { margin-left: auto; }
+
+/* ══════════════════════════════════════════════════════════════════
+   LARGE DESKTOP  ≤ 1400px
+   ══════════════════════════════════════════════════════════════════ */
+@media (max-width: 1400px) {
+  .dashboard-hero__content { max-width: 65%; }
+  .dashboard-bottom { grid-template-columns: 1.6fr 1fr 1fr; }
+  .reg-summary-grid { grid-template-columns: repeat(4, 1fr); }
+}
+
+/* ══════════════════════════════════════════════════════════════════
+   LAPTOP  ≤ 1200px
+   ══════════════════════════════════════════════════════════════════ */
+@media (max-width: 1200px) {
+  :root { --sidebar-w: 180px; }
+
+  .main-content { padding: 20px 20px 32px; }
+
+  .dashboard-cards { grid-template-columns: repeat(2, 1fr); }
+  .dashboard-bottom { grid-template-columns: 1fr 1fr; }
+  .dashboard-bottom > .dashboard-panel:last-child { grid-column: 1 / -1; }
+
+  .dashboard-hero { padding: 24px 28px; }
+  .dashboard-hero__title { font-size: clamp(20px, 3vw, 28px); }
+  .dashboard-hero__content { max-width: 70%; }
+
+  .content-grid { grid-template-columns: 1fr 230px; }
+
+  .reg-summary-grid { grid-template-columns: repeat(2, 1fr); }
+}
+
+/* ══════════════════════════════════════════════════════════════════
+   TABLET  ≤ 992px
+   ══════════════════════════════════════════════════════════════════ */
+@media (max-width: 992px) {
+  :root { --sidebar-w: 160px; }
+
+  /* Sidebar compact */
+  .sidebar { width: var(--sidebar-w); }
+  .sidebar__logo-text { font-size: 15px; }
+  .sidebar-link, .sidebar-btn { font-size: 12px; padding: 7px 8px; }
+
+  .main-content { padding: 16px 16px 28px; gap: 16px; }
+
+  /* Disease list content grid collapses on tablet */
+  .content-grid { grid-template-columns: 1fr; }
+
+  /* Cards */
+  .dashboard-cards { grid-template-columns: repeat(2, 1fr); }
+  .dashboard-bottom { grid-template-columns: 1fr; }
+
+  /* Disease grid */
+  #diseaseListContainer {
+    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)) !important;
+  }
+
+  /* Guidance grid */
+  #guidanceStaticContainer {
+    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)) !important;
+  }
+
+  /* About hero */
+  .about-hero, [class*="about-hero"] {
+    flex-direction: column !important;
+    text-align: center !important;
+  }
+
+  /* Typography */
+  .page-heading__title { font-size: clamp(18px, 3vw, 22px); }
+  .dashboard-hero__title { font-size: clamp(18px, 2.5vw, 24px); }
+  .dashboard-hero__content { max-width: 100%; }
+  .dashboard-hero__bg { display: none; }
+}
+
+/* ══════════════════════════════════════════════════════════════════
+   MOBILE  ≤ 768px
+   ══════════════════════════════════════════════════════════════════ */
+@media (max-width: 768px) {
+
+  /* ── Admin sidebar becomes drawer ─────────────────────────────── */
+  body[data-role="admin"] .sidebar {
+    width: 240px;
+    transform: translateX(-100%);
+    transition: transform 0.28s cubic-bezier(.4,0,.2,1);
+    z-index: 300;
+    box-shadow: 4px 0 24px rgba(0,0,0,.12);
+  }
+  body[data-role="admin"] .sidebar.sidebar--open {
+    transform: translateX(0);
+  }
+  body[data-role="admin"] .main-content {
+    margin-left: 0 !important;
+  }
+  body[data-role="admin"] .hamburger-btn {
+    display: flex;
+  }
+
+  /* ── Non-admin tab nav scrollable ─────────────────────────────── */
+  #nonAdminTopNav {
+    overflow-x: auto !important;
+    -webkit-overflow-scrolling: touch;
+    flex-wrap: nowrap !important;
+    padding: 0 12px !important;
+    gap: 0 !important;
+    scrollbar-width: none;
+  }
+  #nonAdminTopNav::-webkit-scrollbar { display: none; }
+  .na-tab { padding: 12px 10px !important; font-size: 12px !important; white-space: nowrap; }
+
+  /* ── Top navbar ──────────────────────────────────────────────── */
+  .top-navbar {
+    padding: 10px 16px !important;
+    margin: 0 !important;
+  }
+  .top-navbar__name { font-size: 12px; }
+  .top-navbar__role { font-size: 10px; }
+  .btn-logout-nav span { display: none; }
+  .btn-logout-nav { padding: 7px 10px; margin-right: 6px; }
+
+  /* ── Main content ─────────────────────────────────────────────── */
+  .main-content { padding: 12px 12px 24px; gap: 12px; }
+
+  /* ── Dashboard ─────────────────────────────────────────────────── */
+  .dashboard-hero { padding: 20px 18px; min-height: auto; }
+  .dashboard-hero__title { font-size: clamp(17px, 5vw, 22px); }
+  .dashboard-hero__sub { font-size: 13px; }
+  .dashboard-hero__bg { display: none; }
+  .dashboard-hero__content { max-width: 100%; }
+  .dashboard-cards { grid-template-columns: 1fr 1fr; gap: 10px; }
+  .dashboard-bottom { grid-template-columns: 1fr; gap: 12px; }
+  .dashboard-panel { padding: 16px; }
+
+  /* ── Content grid: stack ──────────────────────────────────────── */
+  .content-grid { grid-template-columns: 1fr; gap: 12px; }
+
+  /* ── Disease cards ────────────────────────────────────────────── */
+  #diseaseListContainer {
+    grid-template-columns: 1fr 1fr !important;
+    gap: 10px !important;
+  }
+  .disease-card__img { height: 110px; }
+  .disease-card__title { font-size: 13px; }
+  .disease-card__desc { font-size: 12px; margin-bottom: 10px; }
+
+  /* ── Guidance cards ───────────────────────────────────────────── */
+  #guidanceStaticContainer {
+    grid-template-columns: 1fr 1fr !important;
+    gap: 10px !important;
+  }
+
+  /* ── Regulatory summary ───────────────────────────────────────── */
+  .reg-summary-grid { grid-template-columns: 1fr 1fr; gap: 10px; }
+
+  /* ── Role toggle ──────────────────────────────────────────────── */
+  .role-toggle { gap: 6px; flex-wrap: wrap; }
+  .role-btn { padding: 6px 12px; font-size: 12px; }
+
+  /* ── Forms ────────────────────────────────────────────────────── */
+  .doc-details__grid {
+    grid-template-columns: 1fr;
+    grid-template-areas:
+      "title" "description" "category" "audience" "thumbnail" "autoextract";
+  }
+  .form-actions { flex-direction: column-reverse; }
+  .form-actions .btn { width: 100%; justify-content: center; }
+
+  /* ── Settings stack ───────────────────────────────────────────── */
+  [class*="settings-grid"], [class*="settings__grid"] {
+    grid-template-columns: 1fr !important;
+  }
+
+  /* ── Modals ───────────────────────────────────────────────────── */
+  [class*="modal"], [class*="dialog"], [role="dialog"] {
+    max-height: 90dvh;
+    overflow-y: auto;
+    width: calc(100vw - 24px) !important;
+    max-width: 100% !important;
+    border-radius: var(--radius-lg) !important;
+    padding: 20px 16px !important;
+    margin: 0 12px;
+  }
+
+  /* ── Match cards ──────────────────────────────────────────────── */
+  .match-card { flex-direction: column; gap: 10px; }
+  .match-score-container { align-items: flex-start; flex-direction: row; gap: 8px; }
+
+  /* ── Activity items ───────────────────────────────────────────── */
+  .activity-time { display: none; }
+
+  /* ── Pagination ───────────────────────────────────────────────── */
+  #paginationControls { flex-wrap: wrap; gap: 4px; justify-content: center; }
+
+  /* ── Overflow protection ──────────────────────────────────────── */
+  [style*="grid-template-columns: repeat(4"] {
+    grid-template-columns: repeat(2, 1fr) !important;
+  }
+}
+
+/* ══════════════════════════════════════════════════════════════════
+   SMALL MOBILE  ≤ 480px
+   ══════════════════════════════════════════════════════════════════ */
+@media (max-width: 480px) {
+
+  /* ── Disease & guidance cards: single column ──────────────────── */
+  #diseaseListContainer,
+  #guidanceStaticContainer {
+    grid-template-columns: 1fr !important;
+  }
+
+  /* ── Dashboard cards: single column ──────────────────────────── */
+  .dashboard-cards { grid-template-columns: 1fr; }
+  .dashboard-action-card { padding: 16px; }
+  .dashboard-action-icon { width: 40px; height: 40px; }
+
+  /* ── Regulatory summary: single column ───────────────────────── */
+  .reg-summary-grid { grid-template-columns: 1fr; }
+
+  /* ── Hero ─────────────────────────────────────────────────────── */
+  .dashboard-hero { padding: 16px 14px; }
+  .dashboard-hero__title { font-size: clamp(16px, 6vw, 20px); }
+
+  /* ── Top navbar slimmer ───────────────────────────────────────── */
+  .top-navbar { padding: 8px 12px !important; }
+  .top-navbar__info { display: none; }
+  .top-navbar__avatar { width: 28px; height: 28px; }
+
+  /* ── Non-admin tabs text hidden, icon only ───────────────────── */
+  .na-tab svg { display: block; }
+
+  /* ── Main content minimal padding ────────────────────────────── */
+  .main-content { padding: 8px 10px 20px; gap: 10px; }
+
+  /* ── Auth card compact ────────────────────────────────────────── */
+  .auth-card { padding: 20px 14px; border-radius: 16px; }
+
+  /* ── Doc details grid ─────────────────────────────────────────── */
+  .doc-details { padding: 16px 14px; }
+  .doc-details__heading { font-size: 13px; }
+
+  /* ── Typography ───────────────────────────────────────────────── */
+  .page-heading__title { font-size: clamp(16px, 5.5vw, 20px); }
+  .page-heading__sub   { font-size: 12px; }
+  .stat-value { font-size: 20px; }
+
+  /* ── Drop zone compact ────────────────────────────────────────── */
+  .drop-zone { padding: 24px 14px 20px; }
+  .drop-zone__title { font-size: 13px; }
+
+  /* ── Reg card header ──────────────────────────────────────────── */
+  .reg-card-header { flex-direction: column; align-items: flex-start; gap: 10px; }
+}
+
+/* ══════════════════════════════════════════════════════════════════
+   ULTRASMALL  ≤ 360px
+   ══════════════════════════════════════════════════════════════════ */
+@media (max-width: 360px) {
+  .main-content { padding: 6px 8px 16px; }
+  .top-navbar { padding: 6px 8px !important; }
+  .dashboard-cards { grid-template-columns: 1fr; }
+  .na-tab { padding: 10px 8px !important; font-size: 11px !important; }
+  .role-btn { padding: 5px 10px; font-size: 11px; }
+}
+
+/* ══════════════════════════════════════════════════════════════════
+   ULTRAWIDE  ≥ 1600px — prevent over-stretching
+   ══════════════════════════════════════════════════════════════════ */
+@media (min-width: 1600px) {
+  .main-content { max-width: 1400px; margin-right: auto; }
+  .dashboard-hero__content { max-width: 50%; }
+  .dashboard-cards { grid-template-columns: repeat(4, 1fr); }
+  .dashboard-bottom { grid-template-columns: 2fr 1fr 1fr; }
+}
+
+/* ══════════════════════════════════════════════════════════════════
+   AI CHATBOT — Responsive
+   ══════════════════════════════════════════════════════════════════ */
+@media (max-width: 768px) {
+  /* Float chatbot to bottom of screen on mobile */
+  #aiChatContainer, [id*="chat-container"], .ai-chat-panel {
+    position: fixed !important;
+    bottom: 0 !important;
+    left: 0 !important;
+    right: 0 !important;
+    top: auto !important;
+    width: 100% !important;
+    max-height: 60dvh !important;
+    border-radius: 16px 16px 0 0 !important;
+    box-shadow: 0 -4px 24px rgba(0,0,0,.12) !important;
+    z-index: 200 !important;
+  }
+  /* Chatbot toggle button */
+  #aiChatToggle, .ai-chat-toggle {
+    position: fixed !important;
+    bottom: 20px !important;
+    right: 16px !important;
+    z-index: 201 !important;
+  }
+}
+
+/* ══════════════════════════════════════════════════════════════════
+   PRINT — hide nav chrome
+   ══════════════════════════════════════════════════════════════════ */
+@media print {
+  .sidebar, .top-navbar, #nonAdminTopNav, .hamburger-btn,
+  .sidebar-overlay, .form-actions, #paginationControls { display: none !important; }
+  .main-content { margin: 0 !important; padding: 0 !important; }
+  body { background: white; }
+}

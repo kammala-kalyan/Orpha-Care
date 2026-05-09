@@ -901,6 +901,43 @@
     }
   }
 
+  // ── MOBILE SIDEBAR DRAWER (admin only) ─────────────────────────────────
+  const hamburgerBtn   = document.getElementById("hamburgerBtn");
+  const sidebarOverlay = document.getElementById("sidebarOverlay");
+  const adminSidebar   = document.querySelector(".sidebar");
+
+  function openSidebar() {
+    if (!adminSidebar) return;
+    adminSidebar.classList.add("sidebar--open");
+    sidebarOverlay && sidebarOverlay.classList.add("active");
+    hamburgerBtn && hamburgerBtn.setAttribute("aria-expanded", "true");
+    document.body.style.overflow = "hidden";
+  }
+  function closeSidebar() {
+    if (!adminSidebar) return;
+    adminSidebar.classList.remove("sidebar--open");
+    sidebarOverlay && sidebarOverlay.classList.remove("active");
+    hamburgerBtn && hamburgerBtn.setAttribute("aria-expanded", "false");
+    document.body.style.overflow = "";
+  }
+
+  if (hamburgerBtn) {
+    hamburgerBtn.addEventListener("click", () => {
+      adminSidebar && adminSidebar.classList.contains("sidebar--open") ? closeSidebar() : openSidebar();
+    });
+  }
+  if (sidebarOverlay) {
+    sidebarOverlay.addEventListener("click", closeSidebar);
+  }
+  // Close sidebar on any sidebar nav link click (mobile UX)
+  if (adminSidebar) {
+    adminSidebar.querySelectorAll("a, button").forEach(el => {
+      el.addEventListener("click", () => {
+        if (window.innerWidth <= 768) closeSidebar();
+      });
+    });
+  }
+
   if (navDashboard) {
     navDashboard.addEventListener("click", (e) => { e.preventDefault(); switchView("dashboard"); });
   }
