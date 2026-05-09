@@ -12,6 +12,8 @@ const bcrypt   = require("bcryptjs");
 const jwt      = require("jsonwebtoken");
 
 const xlsx     = require("xlsx");
+const { GoogleGenerativeAI } = require("@google/generative-ai");
+
 
 // ── Cloudinary ─────────────────────────────────────────────────────────────────
 const { cloudinary, imageStorage } = require("./config/cloudinary");
@@ -150,6 +152,7 @@ const upload = multer({
   fileFilter: (_req, file, cb) => {
     switch (file.fieldname) {
       case "file":   return validateExcelField(file, cb);
+      case "image":  return validateImageField(file, cb);
       default:       return validateDocxField(file, cb);
     }
   },
@@ -299,14 +302,11 @@ function parseGenericSections(html) {
 // ── POST /upload ───────────────────────────────────────────────────────────────
 app.post("/upload", checkAdmin, (req, res) => {
   console.log("UPLOAD HIT");
-  // Step 1: handle DOCX on disk
+  // Step 1: handle DOCX and image on disk
   upload.fields([
     { name: "docx", maxCount: 1 },
-  ])(req, res, (docxErr) => {
-    // Step 2: handle image via Cloudinary
-    uploadImageOnly.single("image")(req, res, async (err) => {
-      const multerErr = docxErr || err;
-
+    { name: "image", maxCount: 1 }
+  ])(req, res, async (multerErr) => {
       const reqId = Date.now() + "_" + Math.random().toString(36).slice(2, 7);
       console.log(`[${reqId}] UPLOAD HIT`);
 
@@ -336,7 +336,7 @@ app.post("/upload", checkAdmin, (req, res) => {
 
         // 2. Extract & log files
         const docxFile  = req.files?.docx?.[0];
-        const imageFile = req.file;   // set by uploadImageOnly.single("image")
+        const imageFile = req.files?.image?.[0];
 
         console.log(`[${reqId}] FILES:`, req.files);
         console.log(`[${reqId}] BODY:`,  req.body);
@@ -526,63 +526,49 @@ app.post("/upload", checkAdmin, (req, res) => {
               otherSections:  structuredData.otherSections,
               rawText:        structuredData.rawText,
               html,
-              isLargeDocument,
               ast:            docAst,
+              isLargeDocument,
               images:         newImages,
-              image:          imagePath || (existing && existing.image) || "",
+              image:          imagePath,
               sourceFileName: docxFile.originalname,
               size:           docxFile.size,
-              createdAt:      new Date(),
             };
 
-            console.log(`[${reqId}] SAVING TO DB`);
-            const doc = await Disease.findOneAndUpdate(
-              { slug },
-              { $set: docPayload },
-              { upsert: true, new: true, setDefaultsOnInsert: true }
-            );
-            console.log(`[${reqId}] SAVE SUCCESS — slug: "${slug}" _id: ${doc._id}`);
-
+            await Disease.findOneAndUpdate({ slug }, docPayload, { upsert: true, new: true });
+            console.log(`[${reqId}] Persisted to MongoDB: ${slug}`);
           } catch (dbErr) {
-            console.error(`[${reqId}] DB upsert error:`, dbErr.message);
+            console.error(`[${reqId}] MONGODB PERSISTENCE ERROR:`, dbErr);
           }
         })();
-      } else {
-        console.warn(`[${reqId}] DB not connected — skipping persist`);
       }
 
-      // 12. Send response
-        console.log(`[${reqId}] SENDING RESPONSE`);
-        return res.status(200).json({
-          message:      "File processed successfully",
-          fileName:     storedName,
-          originalName: docxFile.originalname,
-          size:         formatBytes(docxFile.size),
-          timestamp:    uploadTime,
-          targetAudience: safeAudience,
-          html,
-          structuredData,
-        });
+      return res.status(200).json({
+        message: "File processed successfully",
+        fileName:     storedName,
+        originalName: docxFile.originalname,
+        size:         formatBytes(docxFile.size),
+        timestamp:    uploadTime,
+        targetAudience: safeAudience,
+        html,
+        structuredData,
+      });
 
-      } catch (globalErr) {
-        clearTimeout(timeoutTimer);
-        console.error(`UPLOAD ERROR:`, globalErr);
-        return res.status(500).json({ error: true, message: globalErr.message });
-      }
-    }); // end uploadImageOnly
-  }); // end upload.fields
+    } catch (globalErr) {
+      clearTimeout(timeoutTimer);
+      console.error(`UPLOAD ERROR:`, globalErr);
+      return res.status(500).json({ error: true, message: globalErr.message });
+    }
+    }); // end upload.fields
 });
 
 
 // ── PUT /api/diseases/:slug (Update) ──────────────────────────────────────────
 app.put("/api/diseases/:slug", checkAdmin, (req, res) => {
-  // Step 1: handle DOCX on disk
+  // Step 1: handle DOCX and image on disk
   upload.fields([
     { name: "docx", maxCount: 1 },
-  ])(req, res, (docxErr) => {
-    // Step 2: handle image via Cloudinary
-    uploadImageOnly.single("image")(req, res, async (err) => {
-      const multerErr = docxErr || err;
+    { name: "image", maxCount: 1 }
+  ])(req, res, async (multerErr) => {
       const reqId = Date.now() + "_" + Math.random().toString(36).slice(2, 7);
       console.log(`[${reqId}] UPDATE HIT — slug: ${req.params.slug}`);
 
@@ -631,14 +617,26 @@ app.put("/api/diseases/:slug", checkAdmin, (req, res) => {
       };
 
       // 5. Handle thumbnail image
-      const imageFile = req.file; // set by uploadImageOnly.single("image")
+      const imageFile = req.files?.image?.[0];
       if (imageFile) {
         // Safely remove old thumbnail
         if (existing.image && existing.image.trim() !== "") {
           if (existing.image.startsWith("http")) safeDeleteCloudinaryImage(existing.image);
           else fs.unlink(path.join(__dirname, existing.image), () => {});
         }
-        updatePayload.image = imageFile.path; // Cloudinary secure URL
+        try {
+          const uploadResult = await cloudinary.uploader.upload(imageFile.path, {
+            folder: "orphacare",
+            resource_type: "image",
+            fetch_format: "auto",
+            quality: "auto"
+          });
+          updatePayload.image = uploadResult.secure_url;
+        } catch (e) {
+          console.error(`[${reqId}] Cloudinary thumbnail error:`, e.message);
+        } finally {
+          fs.unlink(imageFile.path, () => {});
+        }
       }
       // If req.body.clearImage is explicitly "true", clear the image
       if (req.body.clearImage === "true") {
@@ -763,7 +761,6 @@ app.put("/api/diseases/:slug", checkAdmin, (req, res) => {
       console.error(`[${reqId}] UPDATE ERROR:`, globalErr);
       return res.status(500).json({ error: true, message: globalErr.message });
     }
-    }); // end uploadImageOnly
   }); // end upload.fields
 });
 
@@ -1859,6 +1856,174 @@ app.delete("/api/about/documents/:id", checkAdmin, async (req, res) => {
   } catch (err) {
     console.error("[DELETE /api/about/documents/:id]", err.message);
     res.status(500).json({ success: false, message: "Failed to delete document." });
+  }
+});
+
+// ── AI CHAT ────────────────────────────────────────────────────────────────────
+
+// In-memory rate limiter: 10 requests / 60s / user
+const chatRateLimiter = new Map(); // userId -> { count, resetAt }
+const CHAT_RATE_LIMIT     = 10;
+const CHAT_RATE_WINDOW_MS = 60 * 1000;
+
+function checkChatRateLimit(userId) {
+  const now  = Date.now();
+  const entry = chatRateLimiter.get(userId);
+  if (!entry || now > entry.resetAt) {
+    chatRateLimiter.set(userId, { count: 1, resetAt: now + CHAT_RATE_WINDOW_MS });
+    return true;
+  }
+  if (entry.count >= CHAT_RATE_LIMIT) return false;
+  entry.count++;
+  return true;
+}
+
+// Initialise Gemini once
+const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
+
+// Simple markdown → plain-text strip for context (not for display)
+function stripMarkdown(text = "") {
+  return text
+    .replace(/<[^>]+>/g, " ")
+    .replace(/[#*_`>~|]/g, " ")
+    .replace(/\s{2,}/g, " ")
+    .trim()
+    .slice(0, 12000); // hard cap to stay within token budget
+}
+
+// POST /api/chat/disease
+app.post("/api/chat/disease", checkAuth, async (req, res) => {
+  try {
+    const { diseaseId, question } = req.body;
+    const userId = req.user.id;
+    const userRole = req.user.role || "general";
+
+    // ── 1. Validate inputs ─────────────────────────────────────────────────────
+    if (!diseaseId || !question || !question.trim()) {
+      return res.status(400).json({ success: false, message: "diseaseId and question are required." });
+    }
+    if (question.trim().length > 500) {
+      return res.status(400).json({ success: false, message: "Question too long (max 500 characters)." });
+    }
+
+    // ── 2. Rate limiting ──────────────────────────────────────────────────────
+    if (!checkChatRateLimit(userId)) {
+      return res.status(429).json({
+        success: false,
+        message: "Rate limit reached. Please wait a moment before asking another question."
+      });
+    }
+
+    // ── 3. Fetch disease from MongoDB ──────────────────────────────────────────
+    const disease = await Disease.findById(diseaseId).lean();
+    if (!disease) {
+      return res.status(404).json({ success: false, message: "Disease not found." });
+    }
+
+    // Role-based access: general users cannot access pharma diseases and vice-versa
+    if (userRole !== "admin") {
+      if (disease.targetAudience && disease.targetAudience !== userRole) {
+        return res.status(403).json({ success: false, message: "Access denied for this disease." });
+      }
+    }
+
+    // ── 4. Build context from disease content ────────────────────────────────
+    const diseaseName = disease.disease || "Unknown Disease";
+    const description = disease.description || "";
+    const rawText     = disease.rawText     || stripMarkdown(disease.html || "");
+
+    // Build structured sections from known/otherSections
+    const knownSections = disease.known     ? Object.entries(disease.known)
+      .map(([k, v]) => `${k.toUpperCase()}:\n${Array.isArray(v) ? v.join(", ") : v}`)
+      .join("\n\n") : "";
+
+    const otherSections = disease.otherSections ? Object.entries(disease.otherSections)
+      .map(([k, v]) => `${k.toUpperCase()}:\n${v}`)
+      .join("\n\n") : "";
+
+    // Compose context — cap at ~10k chars to stay within Gemini's token budget
+    const contextParts = [
+      description && `DESCRIPTION:\n${description}`,
+      knownSections,
+      otherSections,
+      rawText && `FULL DOCUMENT CONTENT:\n${rawText}`,
+    ].filter(Boolean);
+
+    const diseaseContext = contextParts.join("\n\n").slice(0, 12000);
+
+    // ── 5. Role-aware tone guidance ───────────────────────────────────────────
+    const toneGuide = {
+      general: "Use simple, patient-friendly, educational language. Avoid heavy jargon. Explain medical terms when used. Be empathetic and clear.",
+      pharma:  "Use professional clinical and pharmacological terminology appropriate for pharma researchers and healthcare professionals. Include technical depth where the documentation supports it.",
+      admin:   "Use a balanced, professional, educational tone suitable for administrators reviewing medical content.",
+    }[userRole] || "Use clear, educational language.";
+
+    // ── 6. Compose system prompt ────────────────────────────────────────────
+    const systemPrompt = `You are OrphaCare AI, a specialised medical information assistant embedded inside the OrphaCare rare disease platform.
+
+Your ONLY task is to answer questions about the disease: "${diseaseName}".
+
+STRICT RULES:
+1. Answer ONLY using the disease documentation provided below.
+2. Do NOT make up, invent, or extrapolate information not present in the documentation.
+3. Do NOT provide personalised medical diagnosis, treatment recommendations, or drug dosages.
+4. Do NOT discuss any other disease, drug, or medical topic unrelated to "${diseaseName}".
+5. If the documentation does not contain enough information to answer the question, respond EXACTLY with:
+   "The available disease documentation does not contain enough information to answer that."
+6. ${toneGuide}
+7. Format your response with clear structure: use **bold** for key terms, bullet points for lists, and short paragraphs. Keep responses medium-length (150–350 words).
+8. Generate 2-3 relevant follow-up questions the user might want to ask next, as a JSON array at the END of your response in this exact format:
+   SUGGESTIONS:["question 1","question 2","question 3"]
+
+--- DISEASE DOCUMENTATION START ---
+${diseaseContext}
+--- DISEASE DOCUMENTATION END ---`;
+
+    // ── 7. Call Gemini 1.5 Flash ───────────────────────────────────────────────
+    const model = genAI.getGenerativeModel({
+      model: "gemini-2.5-flash",
+      systemInstruction: systemPrompt,
+      generationConfig: {
+        temperature:    0.3,   // low temp = factual, grounded
+        topP:           0.85,
+        maxOutputTokens: 1024,
+      },
+      safetySettings: [
+        { category: "HARM_CATEGORY_HARASSMENT",        threshold: "BLOCK_MEDIUM_AND_ABOVE" },
+        { category: "HARM_CATEGORY_HATE_SPEECH",       threshold: "BLOCK_MEDIUM_AND_ABOVE" },
+        { category: "HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold: "BLOCK_MEDIUM_AND_ABOVE" },
+        { category: "HARM_CATEGORY_DANGEROUS_CONTENT", threshold: "BLOCK_MEDIUM_AND_ABOVE" },
+      ],
+    });
+
+    const chat = model.startChat({
+      history: [],
+    });
+
+    const result = await chat.sendMessage(question.trim());
+    const rawAnswer = result.response.text();
+
+    // ── 8. Parse answer + suggestions ──────────────────────────────────────────
+    let answer = rawAnswer;
+    let suggestions = [];
+
+    const sugMatch = rawAnswer.match(/SUGGESTIONS:\s*(\[.*?\])/s);
+    if (sugMatch) {
+      try {
+        suggestions = JSON.parse(sugMatch[1]);
+        answer = rawAnswer.replace(/SUGGESTIONS:\s*\[.*?\]/s, "").trim();
+      } catch (_) {
+        // keep suggestions empty
+      }
+    }
+
+    console.log(`[AI CHAT] disease=${diseaseName} role=${userRole} q="${question.trim().slice(0, 60)}..."`);
+
+    return res.json({ success: true, answer, suggestions, diseaseName });
+
+  } catch (err) {
+    console.error("[POST /api/chat/disease]", err.message);
+    return res.status(500).json({ success: false, message: "Unable to generate response right now. Please try again." });
   }
 });
 

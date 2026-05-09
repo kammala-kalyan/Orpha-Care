@@ -467,7 +467,12 @@
       const method = editingSlug ? "PUT" : "POST";
       console.log(`Sending ${method} to ${url}`);
 
-      const response = await fetch(url, { method, body: formData });
+      const token = localStorage.getItem("orpha_token") || "";
+      const response = await fetch(url, {
+        method,
+        headers: token ? { "Authorization": `Bearer ${token}` } : {},
+        body: formData
+      });
       const data = await response.json();
 
       if (!response.ok) {
@@ -1070,10 +1075,17 @@
   let searchTimeout = null;
 
   // ── ROLE TOGGLE LOGIC ──
+  // activeAudienceFilter: tracks which audience tab is currently selected.
+  // Initialized from the real user role so the first render targets the right audience.
+  // Admin can freely toggle; pharma/general users toggle too but only see their own data.
+  const _initRole = (window.currentUser && window.currentUser.role) || "general";
+  let activeAudienceFilter = _initRole === "pharma" ? "pharma" : "general";
+
   const btnRoleGeneralList = [document.getElementById("roleGeneral"), document.getElementById("sidebarRoleGeneral")].filter(Boolean);
-  const btnRolePharmaList = [document.getElementById("rolePharma"), document.getElementById("sidebarRolePharma")].filter(Boolean);
+  const btnRolePharmaList  = [document.getElementById("rolePharma"),  document.getElementById("sidebarRolePharma")].filter(Boolean);
 
   const setRoleGeneral = () => {
+    activeAudienceFilter = "general";
     currentUserRole = "general";
     setActiveRole("general");
     currentListPage = 1;
@@ -1081,14 +1093,18 @@
   };
 
   const setRolePharma = () => {
+    activeAudienceFilter = "pharma";
     currentUserRole = "pharma";
     setActiveRole("pharma");
     currentListPage = 1;
     applyFilters();
   };
 
+  // Highlight the correct toggle on first load
+  setActiveRole(activeAudienceFilter);
+
   btnRoleGeneralList.forEach(btn => btn.onclick = setRoleGeneral);
-  btnRolePharmaList.forEach(btn => btn.onclick = setRolePharma);
+  btnRolePharmaList.forEach(btn  => btn.onclick = setRolePharma);
 
   function setActiveRole(role) {
     btnRoleGeneralList.forEach(btn => {
@@ -1199,9 +1215,10 @@
 
   function applyFilters() {
     filteredDiseases = allDiseases.filter(d => {
-      // Role filtering
-      const isAudienceMatch = !d.targetAudience || d.targetAudience === currentUserRole;
-      if (!isAudienceMatch) return false;
+      // Always filter by the active audience toggle (works identically for admin, pharma, general).
+      // A disease with no targetAudience is treated as matching the active tab.
+      const audienceMatch = !d.targetAudience || d.targetAudience === activeAudienceFilter;
+      if (!audienceMatch) return false;
 
       // Category filtering
       if (selectedCategoriesFilter.length === 0) return true;
@@ -1276,6 +1293,7 @@
           <p class="disease-card__desc">${descText}</p>
           <div class="disease-card__actions">
             <div class="disease-card__link">View Details <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg></div>
+            ${getCurrentUserRole() === 'admin' ? `
             <div style="display: flex; gap: 4px;">
               <button class="btn-edit-disease" data-slug="${item.slug}" title="Edit document">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
@@ -1284,6 +1302,7 @@
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6m3 0V4a2 2 0 012-2h4a2 2 0 012 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>
               </button>
             </div>
+            ` : ''}
           </div>
         </div>
       `;
@@ -1302,35 +1321,37 @@
 
       // Delete button — stop propagation so it doesn't open detail view
       const deleteBtn = card.querySelector(".btn-delete-disease");
-      deleteBtn.addEventListener("click", async (e) => {
-        e.stopPropagation();
-        const slug = e.currentTarget.dataset.slug;
-        if (!confirm(`Delete "${item.disease}"? This cannot be undone.`)) return;
+      if (deleteBtn) {
+        deleteBtn.addEventListener("click", async (e) => {
+          e.stopPropagation();
+          const slug = e.currentTarget.dataset.slug;
+          if (!confirm(`Delete "${item.disease}"? This cannot be undone.`)) return;
 
-        try {
-          const res = await fetch(`/api/diseases/${slug}`, { method: "DELETE" });
-          const data = await res.json();
-          if (!res.ok) {
-            alert(data.message || "Delete failed");
-            return;
+          try {
+            const res = await fetch(`/api/diseases/${slug}`, { method: "DELETE" });
+            const data = await res.json();
+            if (!res.ok) {
+              alert(data.message || "Delete failed");
+              return;
+            }
+
+            // Instantly remove the card from DOM
+            card.style.transition = "opacity 0.3s, transform 0.3s";
+            card.style.opacity = "0";
+            card.style.transform = "scale(0.95)";
+            setTimeout(() => {
+              // Remove from local arrays and re-render
+              allDiseases = allDiseases.filter(d => d.slug !== slug);
+              applyFilters();
+              showFeedback("success", `"${item.disease}" deleted successfully`);
+            }, 300);
+
+          } catch (err) {
+            console.error("Delete failed:", err);
+            alert("Delete request failed");
           }
-
-          // Instantly remove the card from DOM
-          card.style.transition = "opacity 0.3s, transform 0.3s";
-          card.style.opacity = "0";
-          card.style.transform = "scale(0.95)";
-          setTimeout(() => {
-            // Remove from local arrays and re-render
-            allDiseases = allDiseases.filter(d => d.slug !== slug);
-            applyFilters();
-            showFeedback("success", `"${item.disease}" deleted successfully`);
-          }, 300);
-
-        } catch (err) {
-          console.error("Delete failed:", err);
-          alert("Delete request failed");
-        }
-      });
+        });
+      }
 
       diseaseListContainer.appendChild(card);
     });
@@ -1431,6 +1452,13 @@
           console.warn("[Disease detail] AST not available, falling back to html");
           docContent.innerHTML = fullData.html || "<p>No content available</p>";
         }
+      }
+
+      // ── Notify AI chat module ───────────────────────────────────
+      if (fullData._id) {
+        document.dispatchEvent(new CustomEvent("orphacare:diseaseLoaded", {
+          detail: { diseaseId: fullData._id, diseaseName: fullData.disease || slug }
+        }));
       }
     } catch (err) {
       detailLoading.hidden = true;

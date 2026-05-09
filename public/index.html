@@ -10,6 +10,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="ai-chat.css" />
 
   <!-- ── ROLE-BASED CSS SYSTEM ───────────────────────────────────────────── -->
   <style>
@@ -1327,13 +1328,155 @@
         <img id="topImage"
           style="display: none; width: 100%; max-height: 400px; object-fit: cover; border-radius: var(--radius-lg); margin-bottom: 24px;" />
 
-        <div id="detailContentContainer" style="display: flex; flex-direction: column; gap: 16px;">
-          <div class="card" style="padding: 24px;">
-            <div id="docContent"></div>
+        <!-- Two-column: Document content + AI Assistant -->
+        <div id="detailContentContainer" class="detail-content-grid">
+
+          <!-- Left: disease document -->
+          <div class="detail-doc-panel">
+            <div class="card" style="padding: 24px;">
+              <div id="docContent"></div>
+            </div>
           </div>
+
+          <!-- Right: AI Chat Panel (desktop) -->
+          <aside class="ai-chat-panel" id="aiChatPanel" aria-label="Ask OrphaCare AI">
+
+            <!-- Header -->
+            <div class="ai-chat-header">
+              <div class="ai-chat-header__icon" aria-hidden="true">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                  <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+                </svg>
+              </div>
+              <div>
+                <p class="ai-chat-header__title">Ask OrphaCare AI</p>
+                <p class="ai-chat-header__subtitle">Powered by disease documentation</p>
+              </div>
+              <span class="ai-chat-header__badge">● Live</span>
+            </div>
+
+            <!-- Quick Chips -->
+            <div class="ai-chat-chips" id="aiChatChips">
+              <button class="ai-chat-chip" data-chip="Give me a summary of this disease">📋 Summary</button>
+              <button class="ai-chat-chip" data-chip="What are the symptoms of this disease?">🩺 Symptoms</button>
+              <button class="ai-chat-chip" data-chip="How is this disease diagnosed?">🔬 Diagnosis</button>
+              <button class="ai-chat-chip" data-chip="What treatments are available?">💊 Treatments</button>
+              <button class="ai-chat-chip" data-chip="What is the genetic basis of this disease?">🧬 Genetics</button>
+              <button class="ai-chat-chip" data-chip="What is the prognosis for patients?">📈 Prognosis</button>
+              <button class="ai-chat-chip" data-chip="Can this disease be prevented?">🛡️ Prevention</button>
+              <button class="ai-chat-chip" data-chip="Explain this disease in simple terms for a patient">💬 Explain Simply</button>
+              <button class="ai-chat-chip" data-chip="Provide pharma and clinical insights on this disease">🏥 Pharma Insights</button>
+            </div>
+
+            <!-- Messages -->
+            <div class="ai-chat-messages" id="aiChatMessages">
+              <div class="ai-chat-welcome" id="aiChatWelcome">
+                <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+                  <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+                </svg>
+                <p>Ask me anything about <strong id="aiChatDiseaseName">this disease</strong>. I'll answer using only the available disease documentation.</p>
+              </div>
+            </div>
+
+            <!-- Input -->
+            <div class="ai-chat-input-area">
+              <div class="ai-chat-input-row">
+                <textarea
+                  id="aiChatInput"
+                  class="ai-chat-textarea"
+                  placeholder="Ask about this disease..."
+                  rows="1"
+                  aria-label="Chat message input"
+                ></textarea>
+                <button id="aiChatSendBtn" class="ai-chat-send-btn" aria-label="Send message" disabled>
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+                    <line x1="22" y1="2" x2="11" y2="13"/>
+                    <polygon points="22 2 15 22 11 13 2 9 22 2"/>
+                  </svg>
+                </button>
+              </div>
+              <p class="ai-chat-rate-hint">Max 10 questions/min &nbsp;·&nbsp; Educational use only</p>
+            </div>
+
+          </aside>
         </div>
 
       </div><!-- end #view-detail -->
+
+      <!-- ── Mobile: Floating Chat Button (shown on small screens) ── -->
+      <button id="chatFloatingBtn" class="chat-floating-btn" aria-label="Ask OrphaCare AI" title="Ask OrphaCare AI">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+        </svg>
+      </button>
+
+      <!-- ── Mobile: Chat Drawer Overlay ── -->
+      <div id="chatDrawerOverlay" class="chat-drawer-overlay"></div>
+
+      <!-- ── Mobile: Chat Drawer ── -->
+      <div id="chatDrawer" class="chat-drawer" role="dialog" aria-label="Ask OrphaCare AI" aria-modal="true">
+        <div class="chat-drawer__handle"></div>
+
+        <!-- Drawer Header -->
+        <div class="ai-chat-header" style="border-radius: 0;">
+          <div class="ai-chat-header__icon">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+            </svg>
+          </div>
+          <div>
+            <p class="ai-chat-header__title">Ask OrphaCare AI</p>
+            <p class="ai-chat-header__subtitle">Powered by disease documentation</p>
+          </div>
+          <button id="chatDrawerClose" style="margin-left:auto;background:none;border:none;cursor:pointer;color:var(--clr-text-muted);padding:4px;" aria-label="Close chat">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
+            </svg>
+          </button>
+        </div>
+
+        <!-- Drawer Chips -->
+        <div class="ai-chat-chips" id="aiChatChipsMobile">
+          <button class="ai-chat-chip" data-chip="Give me a summary of this disease">📋 Summary</button>
+          <button class="ai-chat-chip" data-chip="What are the symptoms of this disease?">🩺 Symptoms</button>
+          <button class="ai-chat-chip" data-chip="How is this disease diagnosed?">🔬 Diagnosis</button>
+          <button class="ai-chat-chip" data-chip="What treatments are available?">💊 Treatments</button>
+          <button class="ai-chat-chip" data-chip="What is the genetic basis of this disease?">🧬 Genetics</button>
+          <button class="ai-chat-chip" data-chip="What is the prognosis for patients?">📈 Prognosis</button>
+          <button class="ai-chat-chip" data-chip="Explain this disease in simple terms for a patient">💬 Explain Simply</button>
+          <button class="ai-chat-chip" data-chip="Provide pharma and clinical insights on this disease">🏥 Pharma Insights</button>
+        </div>
+
+        <!-- Drawer Messages -->
+        <div class="ai-chat-messages" id="aiChatMessagesMobile">
+          <div class="ai-chat-welcome">
+            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+            </svg>
+            <p>Ask me anything about this disease using only the available documentation.</p>
+          </div>
+        </div>
+
+        <!-- Drawer Input -->
+        <div class="ai-chat-input-area">
+          <div class="ai-chat-input-row">
+            <textarea
+              id="aiChatInputMobile"
+              class="ai-chat-textarea"
+              placeholder="Ask about this disease..."
+              rows="1"
+              aria-label="Chat message input"
+            ></textarea>
+            <button id="aiChatSendBtnMobile" class="ai-chat-send-btn" aria-label="Send message" disabled>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+                <line x1="22" y1="2" x2="11" y2="13"/>
+                <polygon points="22 2 15 22 11 13 2 9 22 2"/>
+              </svg>
+            </button>
+          </div>
+          <p class="ai-chat-rate-hint">Max 10 questions/min &nbsp;·&nbsp; Educational use only</p>
+        </div>
+      </div>
 
       <!-- ── VIEW: GUIDANCE STATIC DETAIL ────────────────────────────────── -->
       <div id="view-guidance-static-detail" hidden>
@@ -2563,6 +2706,7 @@
   <script src="https://cdn.jsdelivr.net/npm/sortablejs@latest/Sortable.min.js"></script>
   <script src="auth.js"></script>
   <script src="app.js"></script>
+  <script src="ai-chat.js"></script>
 </body>
 
 </html>
