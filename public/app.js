@@ -467,7 +467,7 @@
       const method = editingSlug ? "PUT" : "POST";
       console.log(`Sending ${method} to ${url}`);
 
-      const token = localStorage.getItem("orpha_token") || "";
+      const token = window.safeStorage.getItem("orpha_token") || "";
       const response = await fetch(url, {
         method,
         headers: token ? { "Authorization": `Bearer ${token}` } : {},
@@ -860,6 +860,8 @@
       }
       // Symptom checker now fetches from its own /api/symptoms endpoint
       await initSymptomChecker();
+      // Re-evaluate admin upload button visibility now that auth is fully hydrated
+      if (typeof updateSymptomAdminControls === "function") updateSymptomAdminControls();
       console.log("Guidance view ready.");
     } else if (viewName === "guidance-static-detail") {
       if (viewGuidanceStaticDetail) viewGuidanceStaticDetail.hidden = false;
@@ -1507,6 +1509,7 @@
       detailLoading.hidden = true;
       detailError.hidden   = false;
       detailError.textContent = err.message;
+      detailTitle.textContent = "Error Loading Content";
     }
   }
 
@@ -1575,6 +1578,7 @@
       detailLoading.hidden = true;
       detailError.hidden = false;
       detailError.textContent = err.message;
+      detailTitle.textContent = "Error Loading Content";
     }
   }
 
@@ -1710,10 +1714,10 @@
   function getCurrentUserRole() {
     if (window.currentUser && window.currentUser.role) return window.currentUser.role;
     if (typeof window.getCurrentUserRole === "function") return window.getCurrentUserRole();
-    const stored = localStorage.getItem("userRole");
+    const stored = window.safeStorage.getItem("userRole");
     if (stored) return stored;
     if (typeof currentUserRole !== "undefined") return currentUserRole;
-    return "admin"; // Default fallback
+    return "general"; // Safe non-privileged fallback
   }
 
   let currentStaticDetailId = null;
@@ -1791,6 +1795,7 @@
       loadingEl.hidden   = true;
       errorEl.hidden     = false;
       errorEl.textContent = err.message;
+      titleEl.textContent = "Error Loading Content";
     }
   }
 
@@ -1877,10 +1882,13 @@
   const symptomDatasetInput = document.getElementById("symptomDatasetInput");
   const symptomAdminControls = document.getElementById("symptomAdminControls");
 
-  // Show/hide admin upload controls based on role
-  if (symptomAdminControls && getCurrentUserRole() === "admin") {
-    symptomAdminControls.style.display = "flex";
+  // Show/hide admin upload controls — evaluated each time guidance view is entered,
+  // after auth has fully hydrated, so the role is always accurate.
+  function updateSymptomAdminControls() {
+    if (!symptomAdminControls) return;
+    symptomAdminControls.style.display = getCurrentUserRole() === "admin" ? "flex" : "none";
   }
+  updateSymptomAdminControls();
 
   if (btnUploadSymptomDataset && symptomDatasetInput) {
     btnUploadSymptomDataset.addEventListener("click", () => {
@@ -1899,9 +1907,13 @@
       try {
         const formData = new FormData();
         formData.append("file", file);
+        const token = window.safeStorage.getItem("token") || "";
         const res = await fetch("/api/symptoms/upload", {
           method: "POST",
-          headers: { "x-user-role": getCurrentUserRole() },
+          headers: { 
+            "x-user-role": getCurrentUserRole(),
+            "Authorization": `Bearer ${token}`
+          },
           body: formData
         });
         const result = await res.json();
@@ -3053,7 +3065,7 @@
       }
 
       try {
-        const token = localStorage.getItem("orpha_token") || "";
+        const token = window.safeStorage.getItem("orpha_token") || "";
         const res = await fetch("/api/about/content", {
           method: "PUT",
           headers: { "Authorization": `Bearer ${token}` },
@@ -3093,7 +3105,7 @@
       aboutHeroEmptyState.innerHTML = `<span class="spinner" style="border-top-color:var(--clr-primary);"></span> Uploading...`;
 
       try {
-        const token = localStorage.getItem("orpha_token") || "";
+        const token = window.safeStorage.getItem("orpha_token") || "";
         const res = await fetch("/api/about/content", {
           method: "PUT",
           headers: { "Authorization": `Bearer ${token}` },
@@ -3117,7 +3129,7 @@
       if (!confirm("Remove about hero image?")) return;
 
       try {
-        const token = localStorage.getItem("orpha_token") || "";
+        const token = window.safeStorage.getItem("orpha_token") || "";
         const res = await fetch("/api/about/content/image", {
           method: "DELETE",
           headers: { "Authorization": `Bearer ${token}` }
@@ -3227,7 +3239,7 @@
       if (fileInput.files[0]) fd.append("aboutFile", fileInput.files[0]);
 
       try {
-        const token = localStorage.getItem("orpha_token") || "";
+        const token = window.safeStorage.getItem("orpha_token") || "";
         const res = await fetch("/api/about/documents", {
           method: "POST",
           headers: { "Authorization": `Bearer ${token}` },
@@ -3253,7 +3265,7 @@
     if (getCurrentUserRole() !== "admin") return;
     if (!confirm("Are you sure you want to delete this document?")) return;
     try {
-      const token = localStorage.getItem("orpha_token") || "";
+      const token = window.safeStorage.getItem("orpha_token") || "";
       const res = await fetch(`/api/about/documents/${id}`, {
         method: "DELETE",
         headers: { "Authorization": `Bearer ${token}` }
@@ -3326,7 +3338,7 @@
 
   window.fetchUserOverview = async function() {
     try {
-      const token = localStorage.getItem("orpha_token") || "";
+      const token = window.safeStorage.getItem("orpha_token") || "";
       const res = await fetch("/api/dashboard/user-overview", {
         headers: { "Authorization": `Bearer ${token}` }
       });
@@ -3632,7 +3644,7 @@
 
   window.fetchUserProfile = async function() {
     try {
-      const token = localStorage.getItem("token") || "";
+      const token = window.safeStorage.getItem("token") || "";
       const res = await fetch("/api/users/profile", {
         headers: { "Authorization": `Bearer ${token}` }
       });
@@ -3727,7 +3739,7 @@
       }
 
       try {
-        const token = localStorage.getItem("orpha_token") || "";
+        const token = window.safeStorage.getItem("orpha_token") || "";
         const res = await fetch("/api/users/profile", {
           method: "PUT",
           headers: { "Authorization": `Bearer ${token}` },
@@ -3737,7 +3749,7 @@
         if (!res.ok || !json.success) throw new Error(json.message);
 
         // Update token so new fullName is preserved across reloads
-        localStorage.setItem("orpha_token", json.token);
+        window.safeStorage.setItem("orpha_token", json.token);
         
         // Update window.currentUser
         if (window.currentUser) {
@@ -3781,7 +3793,7 @@
       if (updatePasswordSpinner) updatePasswordSpinner.hidden = false;
 
       try {
-        const token = localStorage.getItem("orpha_token") || "";
+        const token = window.safeStorage.getItem("orpha_token") || "";
         const res = await fetch("/api/auth/change-password", {
           method: "PUT",
           headers: { 
@@ -3824,7 +3836,7 @@
 
     // 1. Set currentUserRole to the logged-in user's actual role ALWAYS
     const userRole = (window.currentUser && window.currentUser.role) ||
-                     localStorage.getItem("userRole") || "general";
+                     window.safeStorage.getItem("userRole") || "general";
     currentUserRole = userRole;
 
     // 2. Hide all view divs inside #main
@@ -3856,6 +3868,8 @@
       if (typeof fetchGuidanceStaticData === "function") fetchGuidanceStaticData();
       if (typeof fetchGuidanceData === "function") fetchGuidanceData();
       if (typeof initSymptomChecker === "function") initSymptomChecker();
+      // Re-evaluate admin upload button visibility with hydrated role
+      if (typeof updateSymptomAdminControls === "function") updateSymptomAdminControls();
     } else if (naView === "regulatory") {
       // initRegulatoryView is the real function in app.js
       if (typeof initRegulatoryView === "function") initRegulatoryView();

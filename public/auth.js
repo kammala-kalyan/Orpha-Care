@@ -7,20 +7,66 @@
 (function () {
   "use strict";
 
+  /* ── Safe Storage Abstraction ─────────────────────────────────────────────── */
+  window.sessionStorageFallback = {};
+  window.safeStorage = {
+    getItem: function(key) {
+      try {
+        const val = localStorage.getItem(key);
+        if (val !== null) return val;
+      } catch (e) {
+        // ignore
+      }
+      return window.sessionStorageFallback[key] || null;
+    },
+    setItem: function(key, value) {
+      window.sessionStorageFallback[key] = value;
+      try {
+        localStorage.setItem(key, value);
+      } catch (e) {
+        // ignore
+      }
+    },
+    removeItem: function(key) {
+      delete window.sessionStorageFallback[key];
+      try {
+        localStorage.removeItem(key);
+      } catch (e) {
+        // ignore
+      }
+    },
+    clear: function() {
+      window.sessionStorageFallback = {};
+      try {
+        localStorage.clear();
+      } catch (e) {
+        // ignore
+      }
+    }
+  };
+
+  /* ── Global Error Tracing ─────────────────────────────────────────────────── */
+  window.addEventListener('error', (event) => {
+    console.error("[GLOBAL ERROR]", event.message, "at", event.filename, event.lineno, event.colno, event.error);
+  });
+  window.addEventListener('unhandledrejection', (event) => {
+    console.error("[UNHANDLED PROMISE REJECTION]", event.reason);
+  });
+
+
   /* ── Patch fetch globally to inject Authorization header ──────────────────── */
   const _nativeFetch = window.fetch.bind(window);
-  window.fetch = function (url, options) {
+  window.fetch = async function (url, options) {
+    const requestId = Math.random().toString(36).substring(2, 8);
+    const reqUrl = typeof url === 'object' && url.url ? url.url : url;
+    console.log(`[FETCH START] [${requestId}]`, reqUrl, options?.method || "GET");
+
     options = options || {};
-    let token = null;
-    try {
-      token = localStorage.getItem("token");
-    } catch (e) {
-      // Ignore localStorage errors
-    }
+    let token = window.safeStorage.getItem("token");
     if (!token && window.sessionToken) {
       token = window.sessionToken;
     }
-    
+
     if (token) {
       options.headers = options.headers || {};
       if (!(options.headers instanceof Headers)) {
@@ -29,12 +75,35 @@
         options.headers.set("Authorization", "Bearer " + token);
       }
     }
-    return _nativeFetch(url, options);
+
+    try {
+      const res = await _nativeFetch(url, options);
+      console.log(`[FETCH END] [${requestId}]`, reqUrl, "Status:", res.status);
+
+      // Patch res.json to track parsing errors
+      const origJson = res.json.bind(res);
+      res.json = async function () {
+        console.log(`[FETCH JSON START] [${requestId}] Parsing JSON...`);
+        try {
+          const data = await origJson();
+          console.log(`[FETCH JSON SUCCESS] [${requestId}] Parsed OK`);
+          return data;
+        } catch (err) {
+          console.error(`[FETCH JSON ERROR] [${requestId}] Failed to parse JSON:`, err);
+          throw err;
+        }
+      };
+
+      return res;
+    } catch (err) {
+      console.error(`[FETCH ERROR] [${requestId}]`, reqUrl, err);
+      throw err;
+    }
   };
 
   /* ── Constants ────────────────────────────────────────────────────────────── */
-  const OVERLAY_ID       = "auth-overlay";
-  const LOGIN_VIEW_ID    = "auth-login-view";
+  const OVERLAY_ID = "auth-overlay";
+  const LOGIN_VIEW_ID = "auth-login-view";
   const REGISTER_VIEW_ID = "auth-register-view";
 
   /* ── Show / hide the auth overlay ────────────────────────────────────────── */
@@ -56,41 +125,39 @@
   }
 
   function showAuthView(view) {
-    const loginView    = document.getElementById(LOGIN_VIEW_ID);
+    const loginView = document.getElementById(LOGIN_VIEW_ID);
     const registerView = document.getElementById(REGISTER_VIEW_ID);
     if (!loginView || !registerView) return;
     if (view === "login") {
-      loginView.style.display    = "flex";
+      loginView.style.display = "flex";
       registerView.style.display = "none";
     } else {
-      loginView.style.display    = "none";
+      loginView.style.display = "none";
       registerView.style.display = "flex";
     }
   }
 
   /* ── Persist / clear session ──────────────────────────────────────────────── */
   function saveSession(token, user) {
+    console.log("[AUTH] Saving session for user:", user?.email);
     window.sessionToken = token;
     window.currentUser = user;
-    try {
-      localStorage.setItem("token",       token);
-      localStorage.setItem("currentUser", JSON.stringify(user));
-      localStorage.setItem("userRole",    user.role);
-    } catch (e) {
-      console.warn("localStorage not available, using in-memory session", e);
-    }
+    
+    // Deep isolation: Clear previous state before saving new
+    window.safeStorage.clear();
+    
+    window.safeStorage.setItem("token",       token);
+    window.safeStorage.setItem("orpha_token", token); // Sync alternative key
+    window.safeStorage.setItem("currentUser", JSON.stringify(user));
+    window.safeStorage.setItem("userRole",    user.role);
   }
 
   function clearSession() {
+    console.log("[AUTH] Clearing session and globally isolated state.");
     window.sessionToken = null;
     window.currentUser = null;
-    try {
-      localStorage.removeItem("token");
-      localStorage.removeItem("currentUser");
-      localStorage.removeItem("userRole");
-    } catch (e) {
-      // Ignore
-    }
+    // Wipe all storage keys
+    window.safeStorage.clear();
   }
 
   /* ── Apply role-based UI after successful auth ────────────────────────────── */
@@ -114,7 +181,8 @@
   function applyAdminUI() {
     document.body.setAttribute("data-role", "admin");
     // Full interface — existing app.js takes over
-    window.currentUser = window.currentUser || JSON.parse(localStorage.getItem("currentUser") || "null");
+    const storedUser = window.safeStorage.getItem("currentUser");
+    window.currentUser = window.currentUser || JSON.parse(storedUser || "null");
     // Show admin badge
     const badge = document.querySelector(".sidebar__admin-badge");
     if (badge) badge.style.display = "flex";
@@ -137,16 +205,16 @@
 
     // 3. Seed the non-admin home hero with role-specific content
     const titleEl = document.getElementById("naHomeTitle");
-    const subEl   = document.getElementById("naHomeSub");
-    const iconEl  = document.getElementById("naHomeIcon");
+    const subEl = document.getElementById("naHomeSub");
+    const iconEl = document.getElementById("naHomeIcon");
     if (role === "pharma") {
       if (titleEl) titleEl.textContent = "Pharma Professional Dashboard";
-      if (subEl)   subEl.textContent   = "Access pharma-focused rare disease intelligence, regulatory insights, and clinical guidance resources.";
-      if (iconEl)  iconEl.style.background = "#7c3aed";
+      if (subEl) subEl.textContent = "Access pharma-focused rare disease intelligence, regulatory insights, and clinical guidance resources.";
+      if (iconEl) iconEl.style.background = "#7c3aed";
     } else {
       if (titleEl) titleEl.textContent = "Welcome to OrphaCare";
-      if (subEl)   subEl.textContent   = "Explore rare disease awareness resources, educational guidance, and healthcare information.";
-      if (iconEl)  iconEl.style.background = "#0d9d74";
+      if (subEl) subEl.textContent = "Explore rare disease awareness resources, educational guidance, and healthcare information.";
+      if (iconEl) iconEl.style.background = "#0d9d74";
     }
 
     // 4. Route to non-admin home (app.js wires this up)
@@ -162,18 +230,26 @@
 
   /* ── Logout ───────────────────────────────────────────────────────────────── */
   function logout() {
+    console.log("[AUTH] Logout requested. Wiping session.");
     clearSession();
     // Remove data-role so CSS resets cleanly
     document.body.removeAttribute("data-role");
-    // Remove legacy coming-soon view if present
+    
+    // Clear legacy coming-soon
     const cs = document.getElementById("view-coming-soon");
     if (cs) cs.remove();
-    // Reset all views: hide all except dashboard
+    
+    // Reset all views
     document.querySelectorAll("#main > div[id^='view-']").forEach(v => {
       v.hidden = (v.id !== "view-dashboard");
       v.style.display = "";
     });
-    showAuthOverlay("login");
+    
+    // Announce logout so other modules clear memory
+    document.dispatchEvent(new CustomEvent("orphacare:logout"));
+    
+    // Hard redirect to clear stale JS closures and memory state
+    window.location.reload();
   }
 
   /* ── Inject logout button into top navbar ─────────────────────────────────── */
@@ -197,22 +273,19 @@
 
   /* ── Session restore on page load ─────────────────────────────────────────── */
   async function restoreSession() {
-    let token = null;
-    try {
-      token = localStorage.getItem("token");
-    } catch (e) {
-      // Ignore
-    }
+    console.log("[AUTH] Restoring session...");
+    let token = window.safeStorage.getItem("token");
     if (!token && window.sessionToken) {
       token = window.sessionToken;
     }
-    
+
     if (!token) {
+      console.log("[AUTH] No token found during restore.");
       showAuthOverlay("login");
       return;
     }
     try {
-      const res  = await _nativeFetch("/api/auth/me", {
+      const res = await _nativeFetch("/api/auth/me", {
         headers: { Authorization: "Bearer " + token },
       });
       const data = await res.json();
@@ -241,9 +314,9 @@
     if (el) { el.textContent = ""; el.style.display = "none"; }
   }
   function setLoading(btnId, loadingId, loading) {
-    const btn  = document.getElementById(btnId);
+    const btn = document.getElementById(btnId);
     const spin = document.getElementById(loadingId);
-    if (btn)  btn.disabled = loading;
+    if (btn) btn.disabled = loading;
     if (spin) spin.style.display = loading ? "inline-block" : "none";
   }
 
@@ -252,7 +325,7 @@
     e.preventDefault();
     clearError("login-error");
 
-    const email    = document.getElementById("login-email")?.value.trim();
+    const email = document.getElementById("login-email")?.value.trim();
     const password = document.getElementById("login-password")?.value;
 
     if (!email || !password) {
@@ -262,10 +335,10 @@
     setLoading("btn-login", "login-spinner", true);
     try {
       console.log("[FRONTEND LOGIN] Sending request...");
-      const res  = await _nativeFetch("/api/auth/login", {
-        method:  "POST",
+      const res = await _nativeFetch("/api/auth/login", {
+        method: "POST",
         headers: { "Content-Type": "application/json", "Accept": "application/json" },
-        body:    JSON.stringify({ email, password }),
+        body: JSON.stringify({ email, password }),
       });
       console.log("[FRONTEND LOGIN] frontend response received", res.status, res.statusText);
 
@@ -281,7 +354,7 @@
       if (!res.ok || !data.success) {
         return showError("login-error", data.message || "Login failed.");
       }
-      
+
       saveSession(data.token, data.user);
       injectLogoutButton();
       applyRoleUI(data.user);
@@ -298,12 +371,12 @@
     e.preventDefault();
     clearError("register-error");
 
-    const fullName       = document.getElementById("reg-fullname")?.value.trim();
-    const email          = document.getElementById("reg-email")?.value.trim();
-    const password       = document.getElementById("reg-password")?.value;
-    const confirmPassword= document.getElementById("reg-confirm")?.value;
-    const role           = document.querySelector(".role-card.selected")?.dataset.role || "general";
-    const terms          = document.getElementById("reg-terms")?.checked;
+    const fullName = document.getElementById("reg-fullname")?.value.trim();
+    const email = document.getElementById("reg-email")?.value.trim();
+    const password = document.getElementById("reg-password")?.value;
+    const confirmPassword = document.getElementById("reg-confirm")?.value;
+    const role = document.querySelector(".role-card.selected")?.dataset.role || "general";
+    const terms = document.getElementById("reg-terms")?.checked;
 
     if (!fullName || !email || !password || !confirmPassword) {
       return showError("register-error", "All fields are required.");
@@ -320,10 +393,10 @@
 
     setLoading("btn-register", "register-spinner", true);
     try {
-      const res  = await _nativeFetch("/api/auth/register", {
-        method:  "POST",
+      const res = await _nativeFetch("/api/auth/register", {
+        method: "POST",
         headers: { "Content-Type": "application/json" },
-        body:    JSON.stringify({ fullName, email, password, confirmPassword, role }),
+        body: JSON.stringify({ fullName, email, password, confirmPassword, role }),
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
@@ -344,10 +417,10 @@
     document.querySelectorAll("[data-toggle-pw]").forEach(btn => {
       btn.addEventListener("click", () => {
         const targetId = btn.dataset.togglePw;
-        const input    = document.getElementById(targetId);
+        const input = document.getElementById(targetId);
         if (!input) return;
         const isText = input.type === "text";
-        input.type   = isText ? "password" : "text";
+        input.type = isText ? "password" : "text";
         btn.querySelector(".eye-open")?.style.setProperty("display", isText ? "block" : "none");
         btn.querySelector(".eye-closed")?.style.setProperty("display", isText ? "none" : "block");
       });

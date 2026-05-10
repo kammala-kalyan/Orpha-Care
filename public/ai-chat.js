@@ -36,7 +36,7 @@
 
   // ── Auth helper ─────────────────────────────────────────────────
   function getToken() {
-    return localStorage.getItem("token") || "";
+    return window.safeStorage ? window.safeStorage.getItem("token") || "" : localStorage.getItem("token") || "";
   }
 
   // ── Simple Markdown renderer (safe, no external lib) ────────────
