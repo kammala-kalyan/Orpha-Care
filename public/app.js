@@ -3854,9 +3854,12 @@
     const targetEl = document.getElementById(targetId);
     if (targetEl) targetEl.hidden = false;
 
-    // 4. Sync active tab in nonAdminTopNav
+    // 4. Sync active tab in nonAdminTopNav and sidebar
     document.querySelectorAll("#nonAdminTopNav .na-tab").forEach(tab => {
       tab.classList.toggle("na-tab--active", tab.dataset.naView === naView);
+    });
+    document.querySelectorAll("#naUserSidebar .nas__link").forEach(link => {
+      link.classList.toggle("nas__link--active", link.dataset.naView === naView);
     });
 
     // 5. Trigger data fetch for the activated view

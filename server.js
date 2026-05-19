@@ -2048,6 +2048,11 @@ ${diseaseContext}
   }
 });
 
+// ── SPA Fallback Route ──────────────────────────────────────────────────────
+app.get("*", (req, res) => {
+  res.sendFile(path.join(__dirname, "public", "index.html"));
+});
+
 // ── Seed admin account ────────────────────────────────────────────────────────
 async function seedAdmin() {
   try {

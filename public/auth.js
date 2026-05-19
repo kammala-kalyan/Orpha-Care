@@ -167,8 +167,21 @@
     // Update top navbar name/role
     const nameEl = document.querySelector(".top-navbar__name");
     const roleEl = document.querySelector(".top-navbar__role");
-    if (nameEl) nameEl.textContent = user.fullName || user.email;
+    if (nameEl) {
+      nameEl.textContent = user.fullName || (user.email ? user.email.split('@')[0] : "User");
+    }
     if (roleEl) roleEl.textContent = user.role.charAt(0).toUpperCase() + user.role.slice(1);
+
+    // Synchronize the avatar immediately on initialization/login
+    const navAvatar = document.getElementById("navbarAvatarEl");
+    if (navAvatar) {
+      if (user.profileImage) {
+        navAvatar.innerHTML = `<img src="${user.profileImage}" style="width:100%;height:100%;object-fit:cover;border-radius:50%;" alt="Profile" />`;
+      } else {
+        const initial = (user.fullName || (user.email ? user.email.split('@')[0] : "U"))[0].toUpperCase();
+        navAvatar.innerHTML = `<span style="font-size:15px;font-weight:700;color:var(--clr-primary);">${initial}</span>`;
+      }
+    }
 
     if (user.role === "admin") {
       applyAdminUI();
@@ -248,14 +261,18 @@
     // Announce logout so other modules clear memory
     document.dispatchEvent(new CustomEvent("orphacare:logout"));
     
-    // Hard redirect to clear stale JS closures and memory state
-    window.location.reload();
+    // Redirect to base path to clear stale JS closures and memory state safely
+    window.location.href = "/";
   }
 
   /* ── Inject logout button into top navbar ─────────────────────────────────── */
   function injectLogoutButton() {
+    if (document.getElementById("btn-logout-nav")) return;
+    
+    const dropdownMenu = document.getElementById("profileDropdownMenu");
     const navbar = document.querySelector(".top-navbar");
-    if (!navbar || document.getElementById("btn-logout-nav")) return;
+    if (!dropdownMenu && !navbar) return;
+    
     const btn = document.createElement("button");
     btn.id = "btn-logout-nav";
     btn.className = "btn-logout-nav";
@@ -268,7 +285,12 @@
       </svg>
       <span>Logout</span>`;
     btn.addEventListener("click", logout);
-    navbar.insertBefore(btn, navbar.firstChild);
+    
+    if (dropdownMenu) {
+      dropdownMenu.appendChild(btn);
+    } else {
+      navbar.insertBefore(btn, navbar.firstChild);
+    }
   }
 
   /* ── Session restore on page load ─────────────────────────────────────────── */
@@ -454,8 +476,29 @@
     }, 2000);
   }
 
+  /* ── Profile Dropdown Toggle ─────────────────────────────────────────────────── */
+  function bindProfileDropdown() {
+    const profileTrigger = document.querySelector(".profile-trigger");
+    const dropdownMenu = document.getElementById("profileDropdownMenu");
+
+    if (profileTrigger && dropdownMenu) {
+      profileTrigger.addEventListener("click", (e) => {
+        e.stopPropagation();
+        dropdownMenu.classList.toggle("profile-dropdown--open");
+      });
+
+      document.addEventListener("click", (e) => {
+        if (!dropdownMenu.contains(e.target) && !profileTrigger.contains(e.target)) {
+          dropdownMenu.classList.remove("profile-dropdown--open");
+        }
+      });
+    }
+  }
+
   /* ── Wire up all auth events ───────────────────────────────────────────────── */
   function bindAuthEvents() {
+    // Profile dropdown toggle
+    bindProfileDropdown();
     // Login form
     document.getElementById("login-form")?.addEventListener("submit", handleLogin);
 
